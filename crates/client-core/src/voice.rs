@@ -1131,22 +1131,19 @@ impl ClientState {
 					streaming,
 				};
 				if let Some(guild) = guild {
-					let previous = self
-						.voice
-						.roster
-						.iter()
-						.find(|r| r.guild == guild && r.participant.user == user)
-						.and_then(|r| r.member.clone());
-					self.voice
-						.roster
-						.retain(|r| r.guild != guild || r.participant.user != user);
-					if let Some(channel) = channel {
+					if let Some(channel) = channel.filter(|id| {
+						self.channels.iter().any(|c| c.id == *id && c.guild == Some(guild) && c.kind == 2)
+					}) {
 						self.update_roster(RosterEntry {
 							guild,
 							channel,
 							participant,
-							member: member.map(|member| *member).or(previous),
+							member: member.map(|member| *member),
 						});
+					} else {
+						self.voice
+							.roster
+							.retain(|r| r.guild != guild || r.participant.user != user);
 					}
 				}
 				if guild.is_none() {
@@ -1342,13 +1339,26 @@ impl ClientState {
 			| Event::Watch { .. } => {} // The desktop consumes negotiation material; core never retains it.
 		}
 	}
-	fn update_roster(&mut self, entry: RosterEntry) -> bool {
+	fn update_roster(&mut self, mut entry: RosterEntry) -> bool {
 		if !self
 			.channels
 			.iter()
 			.any(|c| c.id == entry.channel && c.guild == Some(entry.guild) && c.kind == 2)
 		{
 			return true;
+		}
+		if let Some(previous) = self
+			.voice
+			.roster
+			.iter()
+			.find(|r| r.guild == entry.guild && r.participant.user == entry.participant.user)
+			.and_then(|r| r.member.as_ref())
+		{
+			if let Some(member) = &mut entry.member {
+				member.inherit_guild_avatar(previous);
+			} else {
+				entry.member = Some(previous.clone());
+			}
 		}
 		self.voice
 			.roster
@@ -1942,6 +1952,7 @@ mod tests {
 					kind: Default::default(),
 					discriminator: 0,
 				},
+				guild_avatar: Default::default(),
 				nick: None,
 				status: None,
 				custom_status: None,

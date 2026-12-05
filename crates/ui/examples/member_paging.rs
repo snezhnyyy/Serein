@@ -11,6 +11,7 @@ fn reply(state: &mut State, start: usize, total: u64) {
 		.map(|index| {
 			Some(MemberSlot::Person(Member {
 				user: test_support::message(index as u64 + 1, list.channel).author,
+				guild_avatar: Default::default(),
 				nick: Some(format!("Synthetic member {index}")),
 				roles: vec![],
 				status: None,

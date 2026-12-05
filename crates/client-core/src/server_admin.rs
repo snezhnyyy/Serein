@@ -1413,6 +1413,7 @@ mod moderation_tests {
 		Some(model::MemberSlot::Person(model::Member {
 			roles: roles.iter().map(|id| Id(*id)).collect(),
 			user: user(id, "Member"),
+			guild_avatar: Default::default(),
 			nick: None,
 			status: None,
 			custom_status: None,

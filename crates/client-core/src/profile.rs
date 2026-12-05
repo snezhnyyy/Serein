@@ -1701,6 +1701,7 @@ mod tests {
 			author: own_data("Display").user,
 			content: "Server message".into(),
 			reactions: Some(vec![]),
+			author_guild_avatar: Default::default(),
 			author_nick: nick.map(str::to_owned),
 			author_roles: vec![],
 			mention_roles: vec![],

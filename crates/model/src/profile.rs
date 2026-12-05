@@ -562,9 +562,10 @@ impl UserProfile {
 	}
 	pub fn avatar_key(&self) -> String {
 		if let Some(guild) = &self.guild
-			&& let Some(hash) = guild.avatar.as_deref().filter(|h| valid_avatar_hash(h))
+			&& let Some(hash) = &guild.avatar
+			&& let Some(key) = self.user.guild_avatar_key(guild.guild, hash)
 		{
-			return format!("member-avatar-{}-{}-{hash}", guild.guild, self.user.id);
+			return key;
 		}
 		self.user.avatar_key()
 	}

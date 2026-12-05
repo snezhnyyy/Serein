@@ -6,14 +6,17 @@ pub const MAX_MESSAGES: usize = 500;
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MUTATIONS: usize = 1024;
 
-fn keep_author_membership(message: &mut Message, roles: &[Id], nick: Option<&str>) {
-	if message.author_roles.is_empty() && !roles.is_empty() {
-		message.author_roles = roles.to_vec();
+fn keep_author_membership(message: &mut Message, previous: &Message) {
+	if message.author_roles.is_empty() && !previous.author_roles.is_empty() {
+		message.author_roles.clone_from(&previous.author_roles);
 	}
 	if message.author_nick.is_none()
-		&& let Some(nick) = nick.filter(|n| !n.is_empty())
+		&& let Some(nick) = previous.author_nick.as_deref().filter(|n| !n.is_empty())
 	{
 		message.author_nick = Some(nick.to_owned());
+	}
+	if message.author.id == previous.author.id && message.author_guild_avatar == Patch::Absent {
+		message.author_guild_avatar.clone_from(&previous.author_guild_avatar);
 	}
 }
 
@@ -287,11 +290,7 @@ impl Timeline {
 			{
 				return Ok(());
 			}
-			keep_author_membership(
-				&mut message,
-				&previous.author_roles,
-				previous.author_nick.as_deref(),
-			);
+			keep_author_membership(&mut message, previous);
 			message.revision = previous.revision
 				+ u64::from(
 					previous.poll != message.poll
@@ -308,7 +307,8 @@ impl Timeline {
 						|| previous.attachments != message.attachments
 						|| previous.embeds_suppressed != message.embeds_suppressed
 						|| previous.author_roles != message.author_roles
-						|| previous.author_nick != message.author_nick,
+						|| previous.author_nick != message.author_nick
+						|| previous.author_guild_avatar != message.author_guild_avatar,
 				);
 		}
 		self.bytes += message.bytes();
@@ -348,6 +348,7 @@ impl Timeline {
 				.author_nick
 				.as_ref()
 				.is_none_or(|nick| nick.len() <= 512)
+			&& message.author_guild_avatar_hash().is_none_or(model::valid_avatar_hash)
 			&& message.application_id.is_none_or(|id| id.0 != 0)
 			&& model::valid_stickers(&message.sticker_items, model::MAX_MESSAGE_STICKERS)
 			&& model::valid_components(&message.components)
@@ -403,11 +404,7 @@ impl Timeline {
 		// Inherit only requested rows, before replacement or eviction removes their metadata.
 		for item in &mut items {
 			if let Some(previous) = self.get_display(item.id) {
-				keep_author_membership(
-					item,
-					&previous.author_roles,
-					previous.author_nick.as_deref(),
-				);
+				keep_author_membership(item, previous);
 			}
 		}
 		if self.replace {
@@ -1438,6 +1435,7 @@ mod tests {
 			extra_content: Default::default(),
 			attachments: Vec::new(),
 			embeds: Vec::new(),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

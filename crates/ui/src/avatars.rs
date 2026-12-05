@@ -105,7 +105,7 @@ pub(crate) struct Avatars {
 	fits: HashMap<String, Vec<Fit>>,
 	fit_bytes: usize,
 	emoji_bytes: usize,
-	avatar_keys: HashMap<model::Id, AvatarKey>,
+	avatar_keys: HashMap<(model::Id, Option<model::Id>), AvatarKey>,
 	clock: u64,
 	bytes: usize,
 	pub revision: u64,
@@ -2190,13 +2190,27 @@ impl Avatars {
 		rect: egui::Rect,
 		demo: bool,
 	) {
+		self.paint_user_scoped(ui, user, size, rect, demo, None);
+	}
+	pub(crate) fn paint_user_scoped(
+		&mut self,
+		ui: &mut egui::Ui,
+		user: &User,
+		size: f32,
+		rect: egui::Rect,
+		demo: bool,
+		guild_avatar: Option<(model::Id, &str)>,
+	) {
 		if ui.is_rect_visible(rect) {
 			self.clock += 1;
-			let avatar = user
-				.avatar
-				.as_deref()
-				.filter(|hash| model::valid_avatar_hash(hash));
-			let valid = self.avatar_keys.get(&user.id).is_some_and(|entry| {
+			let scoped = guild_avatar.filter(|(guild, hash)| {
+				!demo && guild.0 != 0 && !user.webhook && model::valid_avatar_hash(hash)
+			});
+			let slot = (user.id, scoped.map(|(guild, _)| guild));
+			let avatar = scoped.map(|(_, hash)| hash).or_else(|| {
+				user.avatar.as_deref().filter(|hash| model::valid_avatar_hash(hash))
+			});
+			let valid = self.avatar_keys.get(&slot).is_some_and(|entry| {
 				entry.avatar.as_deref() == avatar
 					&& entry.discriminator == user.discriminator
 					&& entry.demo == demo
@@ -2213,11 +2227,13 @@ impl Avatars {
 				}
 				let key = if demo {
 					format!("preview-{}", user.id)
+				} else if let Some((guild, hash)) = scoped {
+					user.guild_avatar_key(guild, hash).expect("validated guild avatar")
 				} else {
 					user.avatar_key()
 				};
 				self.avatar_keys.insert(
-					user.id,
+					slot,
 					AvatarKey {
 						avatar: avatar.map(str::to_owned),
 						discriminator: user.discriminator,
@@ -2227,7 +2243,7 @@ impl Avatars {
 					},
 				);
 			}
-			let entry = self.avatar_keys.get_mut(&user.id).expect("avatar key");
+			let entry = self.avatar_keys.get_mut(&slot).expect("avatar key");
 			entry.used = self.clock;
 			let key = entry.key.clone();
 			#[cfg(any(test, feature = "demo"))]
@@ -2273,7 +2289,7 @@ impl Avatars {
 		size: f32,
 		demo: bool,
 	) -> egui::Response {
-		self.user_avatar(ui, user, size, demo, true, true)
+		self.user_avatar(ui, user, size, demo, (true, true), None)
 	}
 	/// Avatar that never opens a profile: rows that already own their click keep it quiet.
 	pub fn show_plain(
@@ -2283,7 +2299,7 @@ impl Avatars {
 		size: f32,
 		demo: bool,
 	) -> egui::Response {
-		self.user_avatar(ui, user, size, demo, false, true)
+		self.user_avatar(ui, user, size, demo, (false, true), None)
 	}
 	/// Hover-only avatar without a tooltip, for rows whose own label already names the user.
 	pub fn show_quiet(
@@ -2293,7 +2309,7 @@ impl Avatars {
 		size: f32,
 		demo: bool,
 	) -> egui::Response {
-		self.user_avatar(ui, user, size, demo, false, false)
+		self.user_avatar(ui, user, size, demo, (false, false), None)
 	}
 	pub fn show_rail(
 		&mut self,
@@ -2302,7 +2318,27 @@ impl Avatars {
 		size: f32,
 		demo: bool,
 	) -> egui::Response {
-		self.user_avatar(ui, user, size, demo, true, false)
+		self.user_avatar(ui, user, size, demo, (true, false), None)
+	}
+	pub(crate) fn show_scoped(
+		&mut self,
+		ui: &mut egui::Ui,
+		user: &User,
+		size: f32,
+		demo: bool,
+		guild_avatar: Option<(model::Id, &str)>,
+	) -> egui::Response {
+		self.user_avatar(ui, user, size, demo, (true, true), guild_avatar)
+	}
+	pub(crate) fn show_quiet_scoped(
+		&mut self,
+		ui: &mut egui::Ui,
+		user: &User,
+		size: f32,
+		demo: bool,
+		guild_avatar: Option<(model::Id, &str)>,
+	) -> egui::Response {
+		self.user_avatar(ui, user, size, demo, (false, false), guild_avatar)
 	}
 	fn user_avatar(
 		&mut self,
@@ -2310,8 +2346,8 @@ impl Avatars {
 		user: &User,
 		size: f32,
 		demo: bool,
-		opens_profile: bool,
-		hover_name: bool,
+		(opens_profile, hover_name): (bool, bool),
+		guild_avatar: Option<(model::Id, &str)>,
 	) -> egui::Response {
 		let (_, response) = ui.allocate_exact_size(
 			egui::Vec2::splat(size),
@@ -2329,7 +2365,7 @@ impl Avatars {
 		let rect = ui
 			.layout()
 			.align_size_within_rect(egui::Vec2::splat(size), response.rect);
-		self.paint_user(ui, user, size, rect, demo);
+		self.paint_user_scoped(ui, user, size, rect, demo, guild_avatar);
 		response.widget_info(|| {
 			if opens_profile {
 				egui::WidgetInfo::labeled(
@@ -2933,7 +2969,16 @@ mod tests {
 		assert!(!initials(&mut images, &person(&pictured)));
 		assert!(!initials(&mut images, &person(&plain)));
 		assert!(!initials(&mut images, &server));
+		ctx.run_ui(Default::default(), |ui| {
+			images.show_scoped(ui, &pictured, 32.0, false, Some((model::Id(10), hash)));
+			images.show_quiet_scoped(ui, &pictured, 32.0, false, Some((model::Id(20), hash)));
+			images.show_scoped(ui, &pictured, 32.0, false, Some((model::Id(0), hash)));
+		})
+		.drop_without_applying_deltas();
 		let requests = images.take_requests();
+		assert!(requests.contains(&format!("member-avatar-10-1-{hash}")));
+		assert!(requests.contains(&format!("member-avatar-20-1-{hash}")));
+		assert!(!requests.contains(&format!("member-avatar-0-1-{hash}")));
 		let default = plain.avatar_key();
 		assert!(requests.contains(&pictured.avatar_key()));
 		assert!(requests.contains(&default));

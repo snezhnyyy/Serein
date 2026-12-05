@@ -1347,6 +1347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 				let member = |user: model::User, status: &str| {
 					Some(model::MemberSlot::Person(model::Member {
 						user,
+						guild_avatar: Default::default(),
 						nick: None,
 						roles: vec![],
 						status: Some(status.into()),

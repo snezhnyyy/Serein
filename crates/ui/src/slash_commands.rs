@@ -2383,6 +2383,7 @@ mod tests {
 						user.id = Id(remote.id.0 + index);
 						model::Member {
 							user,
+							guild_avatar: Default::default(),
 							nick: Some(format!("Team Able {index:02}")),
 							roles: vec![],
 							status: None,

@@ -2438,6 +2438,7 @@ mod tests {
 		let member = model::Member {
 			user: state.user.clone().unwrap(),
 			roles: Vec::new(),
+			guild_avatar: Default::default(),
 			nick: None,
 			status: Some("online".into()),
 			custom_status: None,

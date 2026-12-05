@@ -175,6 +175,10 @@ impl User {
 			format!("default-{index}")
 		}
 	}
+	pub fn guild_avatar_key(&self, guild: Id, hash: &str) -> Option<String> {
+		(guild.0 != 0 && !self.webhook && valid_avatar_hash(hash))
+			.then(|| format!("member-avatar-{guild}-{}-{hash}", self.id))
+	}
 	pub fn avatar_url(&self) -> String {
 		let key = self.avatar_key();
 		if let Some(index) = key.strip_prefix("default-") {
@@ -482,6 +486,7 @@ pub struct Message {
 	pub author_roles: Vec<Id>,
 	/// Guild nickname supplied with this message.
 	pub author_nick: Option<String>,
+	pub author_guild_avatar: Patch<String>,
 	pub content: String,
 	pub mentions: Vec<User>,
 	/// Session-only service notification metadata; never inferred from message text.
@@ -526,6 +531,13 @@ impl Message {
 		system_messages::is_system(self.kind)
 	}
 
+	pub fn author_guild_avatar_hash(&self) -> Option<&str> {
+		match &self.author_guild_avatar {
+			Patch::Value(hash) => Some(hash),
+			Patch::Absent | Patch::Null => None,
+		}
+	}
+
 	pub fn display_text(&self) -> std::borrow::Cow<'_, str> {
 		match self.system_message() {
 			Some(system) if system.content_shown || self.content.is_empty() => {
@@ -546,6 +558,10 @@ impl Message {
 			+ self.author.heap_bytes()
 			+ self.interaction.as_ref().map_or(0, |i| i.heap_bytes())
 			+ self.author_nick.as_ref().map_or(0, String::capacity)
+			+ match &self.author_guild_avatar {
+				Patch::Value(hash) => hash.capacity(),
+				Patch::Absent | Patch::Null => 0,
+			}
 			+ self.author_roles.capacity() * size_of::<Id>()
 			+ mention_bytes(&self.mentions)
 			+ self.mention_roles.capacity() * size_of::<Id>()
@@ -908,6 +924,7 @@ impl MemberPresence {
 pub struct Member {
 	pub roles: Vec<Id>,
 	pub user: User,
+	pub guild_avatar: Patch<String>,
 	pub nick: Option<String>,
 	pub status: Option<String>,
 	/// Custom status text with any unicode emoji; bounded, never a rich activity.
@@ -916,8 +933,20 @@ pub struct Member {
 	pub clients: ClientPlatforms,
 }
 impl Member {
+	pub fn guild_avatar_hash(&self) -> Option<&str> {
+		match &self.guild_avatar {
+			Patch::Value(hash) => Some(hash),
+			Patch::Absent | Patch::Null => None,
+		}
+	}
+	pub fn inherit_guild_avatar(&mut self, previous: &Self) {
+		if self.user.id == previous.user.id && self.guild_avatar == Patch::Absent {
+			self.guild_avatar.clone_from(&previous.guild_avatar);
+		}
+	}
 	pub fn valid(&self) -> bool {
 		self.user.id.0 != 0
+			&& self.guild_avatar_hash().is_none_or(valid_avatar_hash)
 			&& self
 				.status
 				.as_deref()
@@ -952,6 +981,10 @@ impl Member {
 		size_of::<Self>()
 			+ self.roles.capacity() * size_of::<Id>()
 			+ self.user.heap_bytes()
+			+ match &self.guild_avatar {
+				Patch::Value(hash) => hash.capacity(),
+				Patch::Absent | Patch::Null => 0,
+			}
 			+ self.nick.as_ref().map_or(0, String::capacity)
 			+ self.status.as_ref().map_or(0, String::capacity)
 			+ self.custom_status.as_ref().map_or(0, String::capacity)

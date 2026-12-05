@@ -977,6 +977,8 @@ pub struct MessageDto {
 }
 #[derive(Deserialize)]
 pub struct MessageMemberDto {
+	#[serde(default, deserialize_with = "member_avatar")]
+	pub avatar: Patch<String>,
 	#[serde(default)]
 	pub avatar_decoration_data: collectibles::DecorationField,
 	#[serde(default)]
@@ -1238,6 +1240,10 @@ impl MessageDto {
 			channel: self.channel_id,
 			author,
 			content: self.content,
+			author_guild_avatar: self
+				.member
+				.as_mut()
+				.map_or(Patch::Absent, |member| std::mem::take(&mut member.avatar)),
 			author_nick: self.member.as_ref().and_then(|member| {
 				member
 					.nick
@@ -1884,6 +1890,8 @@ fn member_list_id(everyone: u128, overwrites: &[Overwrite]) -> Option<String> {
 }
 #[derive(Deserialize)]
 pub struct MemberDto {
+	#[serde(default, deserialize_with = "member_avatar")]
+	pub avatar: Patch<String>,
 	#[serde(default, deserialize_with = "permissions::member_roles")]
 	pub roles: Vec<Id>,
 	pub user: UserDto,
@@ -1898,10 +1906,22 @@ pub struct MemberDto {
 	#[serde(default)]
 	pub display_name_styles: collectibles::NameStyleField,
 }
+fn member_avatar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Patch<String>, D::Error> {
+	Ok(match Patch::<Box<RawValue>>::deserialize(d)? {
+		Patch::Value(raw) => serde_json::from_str::<String>(raw.get())
+			.ok()
+			.filter(|hash| model::valid_avatar_hash(hash))
+			.map_or(Patch::Absent, Patch::Value),
+		Patch::Null => Patch::Null,
+		Patch::Absent => Patch::Absent,
+	})
+}
 /// Re-parse shape for a member row whose strict decode failed: its presence can no longer
 /// fail the row, only be dropped.
 #[derive(Deserialize)]
 struct LenientMemberDto {
+	#[serde(default, deserialize_with = "member_avatar")]
+	avatar: Patch<String>,
 	#[serde(default, deserialize_with = "permissions::member_roles")]
 	roles: Vec<Id>,
 	user: UserDto,
@@ -2012,6 +2032,7 @@ impl<'de> Deserialize<'de> for MemberItem {
 			return Ok(Self::Unreadable);
 		};
 		let member = Box::new(MemberDto {
+			avatar: member.avatar,
 			roles: member.roles,
 			user: member.user,
 			nick: member.nick,
@@ -2028,7 +2049,13 @@ pub struct MemberGroup {
 	pub id: String,
 }
 impl MemberItem {
-	pub fn preserve_presence(&mut self, previous: &model::Member) {
+	pub fn preserve_metadata(&mut self, previous: &model::Member) {
+		if let Self::Member { member, .. } = self
+			&& member.user.id == previous.user.id
+			&& member.avatar == Patch::Absent
+		{
+			member.avatar.clone_from(&previous.guild_avatar);
+		}
 		if let Self::Member { member, presence } = self
 			&& member.user.id == previous.user.id
 			&& matches!(member.presence, Patch::Absent)
@@ -2078,6 +2105,7 @@ impl MemberItem {
 				let mut member = model::Member {
 					roles: m.roles,
 					user,
+					guild_avatar: m.avatar,
 					nick: m.nick.map(|n| n.chars().take(128).collect()),
 					custom_status: presence
 						.as_ref()
@@ -2184,6 +2212,38 @@ pub struct MemberUpdate {
 #[cfg(test)]
 mod member_tests {
 	use super::*;
+	#[test]
+	fn guild_avatar_survives_omitted_member_updates_but_is_cleared_by_null() {
+		let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+		let read = |avatar: serde_json::Value| {
+			let mut member = serde_json::json!({"user":{"id":"5","username":"Synthetic"}});
+			if let Some(value) = avatar.get("avatar") {
+				member["avatar"] = value.clone();
+			}
+			let row = serde_json::json!({"member": member});
+			decode::<MemberItem>(&serde_json::to_vec(&row).unwrap()).unwrap()
+		};
+		let previous = read(serde_json::json!({"avatar": hash})).into_model().unwrap();
+		assert_eq!(previous.guild_avatar_hash(), Some(hash));
+		for payload in [serde_json::json!({}), serde_json::json!({"avatar": "bad"})] {
+			let mut update = read(payload);
+			update.preserve_metadata(&previous);
+			assert_eq!(update.into_model().unwrap().guild_avatar_hash(), Some(hash));
+		}
+		let mut cleared = read(serde_json::json!({"avatar": null}));
+		cleared.preserve_metadata(&previous);
+		assert!(cleared.into_model().unwrap().guild_avatar_hash().is_none());
+
+		let wire = serde_json::json!({
+			"id":"100", "channel_id":"20",
+			"author":{"id":"5","username":"Synthetic","avatar":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			"member":{"avatar":hash}
+		});
+		let message = decode::<MessageDto>(&serde_json::to_vec(&wire).unwrap()).unwrap().into_model();
+		assert_eq!(message.author_guild_avatar_hash(), Some(hash));
+		assert_eq!(message.author.avatar_key(), "5-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+	}
+
 	#[test]
 	fn member_roles_are_retained_sorted_and_bounded_before_list_admission() {
 		{
@@ -2458,6 +2518,8 @@ pub struct VoiceChannelStartTimeDto {
 /// READY_SUPPLEMENTAL member identities can reference the READY users array.
 #[derive(Deserialize)]
 pub struct VoiceMemberDto {
+	#[serde(default, deserialize_with = "member_avatar")]
+	pub avatar: Patch<String>,
 	#[serde(default)]
 	pub user: Option<UserDto>,
 	#[serde(default)]

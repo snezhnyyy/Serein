@@ -1166,6 +1166,7 @@ mod tests {
 				extra_content: Default::default(),
 				embeds: vec![],
 				attachments: vec![],
+				author_guild_avatar: Default::default(),
 				author_nick: None,
 				author_roles: vec![],
 				mention_roles: vec![],

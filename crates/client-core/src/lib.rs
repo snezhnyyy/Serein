@@ -1775,6 +1775,7 @@ impl State {
 				.map(|user| {
 					Some(MemberSlot::Person(Member {
 						roles: vec![],
+						guild_avatar: Default::default(),
 						nick: None,
 						status: None,
 						custom_status: None,
@@ -6580,6 +6581,7 @@ mod tests {
 			extra_content: Default::default(),
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -6701,6 +6703,7 @@ mod tests {
 		later_slots[0] = Some(MemberSlot::Person(Member {
 			roles: vec![],
 			user: user.clone(),
+			guild_avatar: Default::default(),
 			nick: Some("Later".into()),
 			status: None,
 			custom_status: None,

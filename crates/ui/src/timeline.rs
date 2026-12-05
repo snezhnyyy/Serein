@@ -416,6 +416,10 @@ fn anchor_offset(rows: &[(Id, f32)], id: Id, inset: f32) -> f32 {
 	};
 	(rows[..index].iter().map(|(_, height)| *height).sum::<f32>() + within).max(0.0)
 }
+fn message_guild_avatar<'a>(state: &State, message: &'a Message) -> Option<(Id, &'a str)> {
+	state.channel(message.channel)?.guild.zip(message.author_guild_avatar_hash())
+}
+
 fn layout_key(message: &Message) -> u64 {
 	// A layout fingerprint only; spoiler visibility uses exact text instead.
 	let mut key = DefaultHasher::new();
@@ -871,7 +875,7 @@ fn thread_card(
 		}
 		if let (Some(message), Some((author, color, text, text_left))) = (card.last, last) {
 			if left + AVATAR <= right {
-				avatars.paint_user(
+				avatars.paint_user_scoped(
 					ui,
 					&message.author,
 					AVATAR,
@@ -880,6 +884,7 @@ fn thread_card(
 						egui::Vec2::splat(AVATAR),
 					),
 					state.demo,
+					message_guild_avatar(state, message),
 				);
 			}
 			painter.galley(
@@ -1543,6 +1548,7 @@ impl RowGrouping {
 					&& (!message.author.webhook
 						|| (previous.author.name == message.author.name
 							&& previous.author.avatar == message.author.avatar))
+					&& previous.author_guild_avatar_hash() == message.author_guild_avatar_hash()
 					&& (previous.author.kind == model::AccountKind::VerifiedBot)
 						== (message.author.kind == model::AccountKind::VerifiedBot)
 					&& message.reply_to.is_none()
@@ -4350,7 +4356,13 @@ impl TimelineView {
 									);
 								} else {
 									let avatar = avatars
-										.show(ui, &message.author, 40.0, state.demo)
+										.show_scoped(
+											ui,
+											&message.author,
+											40.0,
+											state.demo,
+											message_guild_avatar(state, message),
+										)
 										.on_hover_cursor(egui::CursorIcon::PointingHand);
 									avatar_hot = avatar.hovered();
 									thread_gutter = Some(avatar.rect);
@@ -7530,6 +7542,7 @@ mod tests {
 			flags: 0,
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11299,6 +11312,7 @@ mod tests {
 				cosmetics: None,
 			},
 			content: "<#4> ".repeat(12),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11503,6 +11517,7 @@ mod tests {
 			flags: 0,
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11611,6 +11626,7 @@ mod tests {
 			ephemeral: false,
 			flags: 0,
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

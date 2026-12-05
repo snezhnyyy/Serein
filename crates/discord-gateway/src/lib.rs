@@ -1157,7 +1157,7 @@ impl ActiveMembers {
 						if let Some(model::MemberSlot::Person(previous)) =
 							&self.slots[index - span_start]
 						{
-							item.preserve_presence(previous);
+							item.preserve_metadata(previous);
 						}
 						self.write_slot(index, item);
 					}

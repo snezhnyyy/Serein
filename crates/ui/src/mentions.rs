@@ -1601,6 +1601,7 @@ mod tests {
 		let make_member = |id| model::Member {
 			user: user(id, &format!("Member{id}")),
 			roles: vec![],
+			guild_avatar: Default::default(),
 			nick: None,
 			status: None,
 			custom_status: None,
@@ -2307,6 +2308,7 @@ mod tests {
 		let member = |id: Id, nick: Option<&str>| model::Member {
 			user: person(id, &format!("Display{id}")),
 			roles: vec![],
+			guild_avatar: Default::default(),
 			nick: nick.map(str::to_owned),
 			status: None,
 			custom_status: None,
@@ -2615,6 +2617,7 @@ pub fn debug_role_mentions_check(state: &mut State) {
 			flags: 0,
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

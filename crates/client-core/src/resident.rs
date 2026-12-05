@@ -414,6 +414,7 @@ mod tests {
 			},
 			content: "Resident synthetic content".into(),
 			reactions: Some(vec![]),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

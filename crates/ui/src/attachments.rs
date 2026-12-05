@@ -2305,6 +2305,7 @@ mod tests {
 				cosmetics: None,
 			},
 			content: String::new(),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

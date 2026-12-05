@@ -393,6 +393,7 @@ mod tests {
 		let member = Member {
 			user,
 			roles: vec![Id(21), Id(22), Id(23)],
+			guild_avatar: Default::default(),
 			nick: None,
 			status: None,
 			custom_status: None,
