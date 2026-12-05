@@ -513,7 +513,8 @@ remain session-only, with no new database table, queue or background polling.
 Editor saves reuse the device-wide themes directory and active selection record;
 no SQLite schema change is needed. Stored records add a default-false `local_theme`
 marker so a save can replace an editor-created theme without overwriting an imported
-or reviewed package. The eight-installed-theme and 16 MiB package limits remain.
+or reviewed package. A package is limited to 16 MiB. Installed themes share the
+device scope's 128 MiB serialized-record budget and 1,024-entry directory limit.
 Each theme embeds at most one 2 MiB background PNG/JPEG and one separate 2 MiB
 card cover PNG/JPEG; no source image path is persisted.
 Removing a theme deletes only Serein's copy, preserving originals and exports.
