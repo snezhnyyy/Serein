@@ -51,7 +51,7 @@ fn same_cached_message(old: &Message, live: &Message) -> bool {
 		&& old.forwarded == live.forwarded
 		&& old.author_roles == live.author_roles
 		&& old.author_nick == live.author_nick
-		&& old.author_guild_avatar_hash() == live.author_guild_avatar_hash()
+		&& old.author_guild_avatar == live.author_guild_avatar
 		&& old.components == live.components
 		&& old.application_id == live.application_id
 		&& old.flags == live.flags
@@ -1258,7 +1258,12 @@ impl LocalStore {
 				reactions,
 				verified_bot,
 				forward_origin,
-				message.author_guild_avatar_hash().filter(|hash| model::valid_avatar_hash(hash)),
+				// SQL NULL is missing metadata. An empty string records an explicit removal.
+				match &message.author_guild_avatar {
+					model::Patch::Null => Some(""),
+					model::Patch::Value(hash) if model::valid_avatar_hash(hash) => Some(hash.as_str()),
+					_ => None,
+				},
 			])?;
 		}
 		drop(insert);
@@ -1557,12 +1562,11 @@ impl LocalStore {
 				nonce: None,
 				revision: 0,
 				embeds,
-				author_guild_avatar: row
-					.get_ref(29)?
-					.as_str()
-					.ok()
-					.filter(|hash| model::valid_avatar_hash(hash))
-					.map_or(model::Patch::Absent, |hash| model::Patch::Value(hash.to_owned())),
+				author_guild_avatar: match row.get_ref(29)?.as_str() {
+					Ok("") => model::Patch::Null,
+					Ok(hash) if model::valid_avatar_hash(hash) => model::Patch::Value(hash.to_owned()),
+					_ => model::Patch::Absent,
+				},
 				author_nick,
 				author_roles,
 				mention_roles: vec![],
@@ -3941,7 +3945,11 @@ mod tests {
 				nonce: None,
 				revision: 0,
 			};
-			message.author_guild_avatar = model::Patch::Value("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+			message.author_guild_avatar = if channel == 29 {
+				model::Patch::Null
+			} else {
+				model::Patch::Value("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into())
+			};
 			// Notification targeting is session-only; disk hydration never replays it.
 			message.mention_roles = vec![Id(77)];
 			message.mention_everyone = true;
@@ -3970,6 +3978,10 @@ mod tests {
 		assert_eq!(
 			cached[0].author_guild_avatar_hash(),
 			Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+		);
+		assert_eq!(
+			store.load_channel(Id(1), Id(29)).unwrap()[0].author_guild_avatar,
+			model::Patch::Null,
 		);
 		let cached_author = &cached[0].author;
 		assert_eq!(

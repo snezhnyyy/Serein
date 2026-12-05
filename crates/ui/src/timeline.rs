@@ -416,10 +416,6 @@ fn anchor_offset(rows: &[(Id, f32)], id: Id, inset: f32) -> f32 {
 	};
 	(rows[..index].iter().map(|(_, height)| *height).sum::<f32>() + within).max(0.0)
 }
-fn message_guild_avatar<'a>(state: &State, message: &'a Message) -> Option<(Id, &'a str)> {
-	state.channel(message.channel)?.guild.zip(message.author_guild_avatar_hash())
-}
-
 fn layout_key(message: &Message) -> u64 {
 	// A layout fingerprint only; spoiler visibility uses exact text instead.
 	let mut key = DefaultHasher::new();
@@ -884,7 +880,7 @@ fn thread_card(
 						egui::Vec2::splat(AVATAR),
 					),
 					state.demo,
-					message_guild_avatar(state, message),
+					state.message_guild_avatar(message),
 				);
 			}
 			painter.galley(
@@ -4361,7 +4357,7 @@ impl TimelineView {
 											&message.author,
 											40.0,
 											state.demo,
-											message_guild_avatar(state, message),
+											state.message_guild_avatar(message),
 										)
 										.on_hover_cursor(egui::CursorIcon::PointingHand);
 									avatar_hot = avatar.hovered();
@@ -12060,6 +12056,39 @@ mod tests {
 				.collect();
 			assert!(late.is_empty(), "{label} moved after settle: {late:?}");
 		}
+	}
+
+	#[test]
+	fn guild_history_uses_the_loaded_profile_avatar_when_member_metadata_is_missing() {
+		let mut state = channel_messages(10, 1);
+		state.channels[0].guild = Some(Id(20));
+		let mut message = state.timeline.get(Id(1)).unwrap().clone();
+		let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+		let mut profile = crate::profiles::synthetic(&message.author, Some(Id(20)));
+		profile.guild = Some(model::GuildProfile {
+			guild: Id(20),
+			roles: vec![],
+			nick: None,
+			avatar: Some(hash.into()),
+			banner: None,
+			bio: String::new(),
+			pronouns: String::new(),
+			joined_at: None,
+		});
+		state.profile = Some(client_core::profile::ProfileView {
+			user: message.author.id,
+			guild: Some(Id(20)),
+			request: 1,
+			loading: false,
+			error: None,
+			data: Some(profile),
+		});
+		assert_eq!(state.message_guild_avatar(&message), Some((Id(20), hash)));
+		message.author_guild_avatar = model::Patch::Null;
+		assert_eq!(state.message_guild_avatar(&message), None);
+		message.author_guild_avatar = model::Patch::Absent;
+		state.channels[0].guild = Some(Id(30));
+		assert_eq!(state.message_guild_avatar(&message), None);
 	}
 
 	fn channel_messages(channel: u64, count: u64) -> State {
