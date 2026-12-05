@@ -1812,6 +1812,7 @@ mod tests {
 			ranges: vec![[0, 1]],
 			total: 1,
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				user: own_data("Display").user,
 				nick: Some("Before".into()),
 				roles: vec![],

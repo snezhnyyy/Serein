@@ -1635,6 +1635,7 @@ fn member_requests_survive_guild_hydration_and_follow_current_permissions() {
 			total: 1,
 			start: 0,
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				activities: vec![],
 				clients: model::ClientPlatforms::default(),
 				roles: vec![],

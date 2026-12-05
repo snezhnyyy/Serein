@@ -6310,6 +6310,7 @@ mod tests {
 			request: 1,
 			start: 0,
 			slots: vec![Some(MemberSlot::Person(Member {
+				guild_avatar: Default::default(),
 				user: person,
 				roles: vec![Id(1000)],
 				nick: None,

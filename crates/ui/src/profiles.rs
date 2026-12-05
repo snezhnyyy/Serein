@@ -6221,6 +6221,7 @@ mod tests {
 			freshness: model::Freshness::Fresh,
 			start: 0,
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				roles: vec![],
 				user: user.clone(),
 				nick: None,
@@ -6305,6 +6306,7 @@ mod tests {
 					freshness: model::Freshness::Fresh,
 					start: 0,
 					slots: vec![Some(model::MemberSlot::Person(model::Member {
+						guild_avatar: Default::default(),
 						roles: vec![],
 						user: user.clone(),
 						nick: None,

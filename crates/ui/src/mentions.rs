@@ -2401,6 +2401,7 @@ mod tests {
 			groups: vec![],
 			ranges: vec![],
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				user: author.clone(),
 				roles: vec![],
 				nick: None,

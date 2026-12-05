@@ -575,6 +575,7 @@ mod tests {
 				start: 0,
 				slots: vec![
 					Some(MemberSlot::Person(Member {
+						guild_avatar: Default::default(),
 						roles: vec![],
 						user,
 						nick: None,
@@ -1284,6 +1285,7 @@ mod tests {
 			request: 7,
 			start: 0,
 			slots: vec![Some(MemberSlot::Person(Member {
+				guild_avatar: Default::default(),
 				roles: vec![],
 				user: User {
 					id: Id(2),

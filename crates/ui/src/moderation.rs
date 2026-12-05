@@ -305,6 +305,7 @@ pub(crate) mod tests {
 			request: 0,
 			start: 0,
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				roles: vec![],
 				user: mika.clone(),
 				nick: None,

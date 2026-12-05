@@ -11131,6 +11131,7 @@ mod composer_tests {
 			freshness: Freshness::Fresh,
 			start: 0,
 			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				guild_avatar: Default::default(),
 				user: user.clone(),
 				nick: None,
 				roles: vec![],
@@ -12073,6 +12074,7 @@ pub fn debug_member_voice_status_check(mut state: State, mut private: State) {
 		request: 0,
 		start: 0,
 		slots: vec![Some(model::MemberSlot::Person(model::Member {
+			guild_avatar: Default::default(),
 			user: user.clone(),
 			roles: vec![],
 			nick: None,

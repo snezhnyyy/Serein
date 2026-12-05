@@ -146,6 +146,7 @@ fn member_row() {
 	list.freshness = model::Freshness::Fresh;
 	list.total = 1;
 	list.slots = vec![Some(model::MemberSlot::Person(model::Member {
+		guild_avatar: Default::default(),
 		user,
 		nick: Some("Animated member".into()),
 		roles: vec![],
