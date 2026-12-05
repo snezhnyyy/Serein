@@ -60,11 +60,11 @@ impl Clipboard {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "clipboard"),
-        expect(clippy::needless_pass_by_ref_mut, clippy::unnecessary_wraps)
-    )]
     pub fn get(&mut self) -> Option<String> {
+        self.get_wayland_text().or_else(|| self.get_fallback_text())
+    }
+
+    fn get_wayland_text(&self) -> Option<String> {
         #[cfg(all(
             any(
                 target_os = "linux",
@@ -75,7 +75,7 @@ impl Clipboard {
             ),
             feature = "smithay-clipboard"
         ))]
-        if let Some(clipboard) = &mut self.smithay {
+        if let Some(clipboard) = &self.smithay {
             match clipboard.load() {
                 Ok(text) => return Some(text),
                 // Smithay uses NotFound when no supported text MIME type is offered.
@@ -87,6 +87,15 @@ impl Clipboard {
             }
         }
 
+        let _ = self;
+        None
+    }
+
+    #[cfg_attr(
+        not(feature = "clipboard"),
+        expect(clippy::needless_pass_by_ref_mut, clippy::unnecessary_wraps)
+    )]
+    fn get_fallback_text(&mut self) -> Option<String> {
         #[cfg(all(
             not(any(target_os = "android", target_os = "ios")),
             feature = "arboard",
@@ -145,11 +154,12 @@ impl Clipboard {
     /// This mirrors [`Self::set_image`] for the opposite direction, so that a Ctrl+V/Cmd+V
     /// paste can carry an image (e.g. a screenshot or a copied image) instead of text — see
     /// [`egui::Event::PasteImage`].
-    #[cfg_attr(
-        not(feature = "clipboard"),
-        expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)
-    )]
     pub fn get_image(&mut self) -> Option<egui::ColorImage> {
+        self.get_wayland_image()
+            .or_else(|| self.get_fallback_image())
+    }
+
+    fn get_wayland_image(&self) -> Option<egui::ColorImage> {
         // Serein: read through the focused surface first. arboard needs the privileged
         // data-control protocol or an Xwayland bridge, which sandboxes and KWin may withhold.
         #[cfg(all(
@@ -162,7 +172,7 @@ impl Clipboard {
             ),
             feature = "smithay-clipboard"
         ))]
-        if let Some(clipboard) = &mut self.smithay {
+        if let Some(clipboard) = &self.smithay {
             match clipboard.load_mime("image/png", MAX_PNG_BYTES) {
                 Ok(png) => match color_image_from_png(&png) {
                     Some(image) => return Some(image),
@@ -173,6 +183,15 @@ impl Clipboard {
             }
         }
 
+        let _ = self;
+        None
+    }
+
+    #[cfg_attr(
+        not(feature = "clipboard"),
+        expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)
+    )]
+    fn get_fallback_image(&mut self) -> Option<egui::ColorImage> {
         #[cfg(all(
             not(any(target_os = "android", target_os = "ios")),
             feature = "arboard",
@@ -193,6 +212,19 @@ impl Clipboard {
         }
 
         None
+    }
+
+    pub(super) fn paste_into(&mut self, events: &mut Vec<egui::Event>) {
+        // Smithay accepts only plain text. When a Wayland offer contains PNG and
+        // HTML without plain text, use its PNG before trying arboard's text fallback.
+        let native = preferred_paste(self.get_wayland_text(), || self.get_wayland_image());
+        if let Some(paste) = native {
+            paste.emit(events, || self.get_image());
+        } else if let Some(paste) =
+            preferred_paste(self.get_fallback_text(), || self.get_fallback_image())
+        {
+            paste.emit(events, || self.get_fallback_image());
+        }
     }
 
     #[cfg_attr(
@@ -217,6 +249,81 @@ impl Clipboard {
             "Copying images is not supported. Enable the 'clipboard' feature of `egui-winit` to enable it."
         );
         _ = image;
+    }
+}
+
+enum Paste {
+    Text(String),
+    Image(egui::ColorImage),
+}
+
+impl Paste {
+    fn emit(
+        self,
+        events: &mut Vec<egui::Event>,
+        read_image: impl FnOnce() -> Option<egui::ColorImage>,
+    ) {
+        let image = match self {
+            Self::Text(text) => {
+                // Screenshot tools also offer the saved path. Keep it and the image so
+                // the receiving app can attach the image, while ordinary text stays text.
+                let file_reference = crate::is_file_reference(&text);
+                events.push(egui::Event::Paste(text));
+                if file_reference {
+                    read_image()
+                } else {
+                    None
+                }
+            }
+            Self::Image(image) => Some(image),
+        };
+        if let Some(image) = image {
+            events.push(egui::Event::PasteImage(std::sync::Arc::new(image)));
+        }
+    }
+}
+
+fn preferred_paste(
+    text: Option<String>,
+    read_image: impl FnOnce() -> Option<egui::ColorImage>,
+) -> Option<Paste> {
+    if let Some(text) = text.filter(|text| !text.is_empty()) {
+        Some(Paste::Text(text.replace("\r\n", "\n")))
+    } else {
+        read_image().map(Paste::Image)
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::preferred_paste;
+
+    #[test]
+    fn wayland_png_wins_over_bridge_html_but_defers_to_native_plain_text() {
+        let image = || Some(egui::ColorImage::new([1, 1], vec![egui::Color32::RED]));
+        let mut events = Vec::new();
+        // Smithay's plain-text read returns None for an offer with text/html and image/png.
+        preferred_paste(None, image)
+            .or_else(|| preferred_paste(Some("<img src='example.png'>".into()), || None))
+            .unwrap()
+            .emit(&mut events, || panic!("image should already have been read"));
+        assert!(matches!(events.as_slice(), [egui::Event::PasteImage(_)]));
+        events.clear();
+
+        preferred_paste(Some("first\r\nsecond".into()), || panic!("plain text wins"))
+            .unwrap()
+            .emit(&mut events, || panic!("ordinary text must not read an image"));
+        assert!(matches!(events.as_slice(), [egui::Event::Paste(text)] if text == "first\nsecond"));
+        events.clear();
+
+        preferred_paste(Some("file:///tmp/screenshot.png".into()), image)
+            .unwrap()
+            .emit(&mut events, image);
+        assert!(matches!(
+            events.as_slice(),
+            [egui::Event::Paste(_), egui::Event::PasteImage(_)]
+        ));
+        assert!(preferred_paste(None, || None).is_none());
     }
 }
 

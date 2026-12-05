@@ -1198,29 +1198,7 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.modifiers, active_key) {
-                    if let Some(contents) = self.clipboard.get().filter(|text| !text.is_empty()) {
-                        let contents = contents.replace("\r\n", "\n");
-                        // Serein: screenshot tools (DMS on niri) offer the saved file's path as
-                        // text beside the image; send the image too so an app can attach it.
-                        // Only for a lone path, so rich copies (spreadsheet cells) stay text.
-                        let file_reference = is_file_reference(&contents);
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
-                        if file_reference && let Some(image) = self.clipboard.get_image() {
-                            self.egui_input
-                                .events
-                                .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
-                        }
-                    } else if let Some(image) = self.clipboard.get_image() {
-                        // No usable text on the clipboard (e.g. an image was copied with
-                        // mspaint/Snipping Tool, which never puts a text representation
-                        // alongside it) — fall back to an image paste rather than doing
-                        // nothing, mirroring `Event::Copy`/`OutputCommand::CopyImage`.
-                        self.egui_input
-                            .events
-                            .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
-                    }
+                    self.clipboard.paste_into(&mut self.egui_input.events);
                     return;
                 }
             }
