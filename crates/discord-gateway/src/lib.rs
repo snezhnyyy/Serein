@@ -269,7 +269,8 @@ const RATE_LIMIT_SPENT: Failure =
 
 /// A per-socket token bucket. Twelve initial tokens plus one every 750 ms budgets
 /// fewer than 100 sends per minute. Background producers leave three tokens for voice.
-/// Identify/Resume and required heartbeats always send, even when the bucket is empty.
+/// Identify/Resume, required heartbeats and explicit voice actions can send through an
+/// empty bucket. They still consume capacity and defer the next discretionary send.
 struct SendBudget {
 	full_at: Instant,
 }
@@ -700,6 +701,13 @@ pub struct MemberSubscription {
 const MEMBER_SWITCH_FRAMES: u32 = 4;
 const MEMBER_RETRY_FRAMES: u32 = 2;
 const MEMBER_SUBSCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
+const MEMBER_SUBSCRIPTION_MAX_WAIT: Duration = Duration::from_secs(1);
+
+fn member_subscription_due(limit: &mut Option<Instant>, now: Instant) -> Instant {
+	let limit = *limit.get_or_insert(now + MEMBER_SUBSCRIPTION_MAX_WAIT);
+	(now + MEMBER_SUBSCRIPTION_DEBOUNCE).min(limit)
+}
+
 const MEMBER_LIST_BYTES: usize = 256 * 1024;
 /// Busy lists batch many row moves into one dispatch; each costs at most one 200-slot shift.
 const MAX_MEMBER_OPS: usize = 1024;
@@ -1948,6 +1956,7 @@ async fn run_session(
 		let mut direct_presence = presence::Pending::default();
 		let mut shared_presence = presence::Pending::shared();
 		let mut subscription_due = Some(Instant::now());
+		let mut subscription_limit = None;
 		let mut qos_due = None;
 		let mut members_deadline: Option<Instant> = None;
 		let mut subscriptions_open = true;
@@ -1975,7 +1984,7 @@ async fn run_session(
 			} else {
 				0
 			};
-			let voice_send_at = sends.available_at(3);
+			let voice_send_at = sends.available_at(1);
 			let probe_send_at = sends.available_at(1);
 			let voice_state_deadline = calls
 				.state_deadline
@@ -2065,10 +2074,7 @@ async fn run_session(
 					if let Some(event)=direct_presence.take() { emit(event)?; }
 					if let Some(event)=shared_presence.take() { emit(event)?; }
 				}
-				command = async {
-					tokio::time::sleep_until(voice_send_at).await;
-					voice_controls.recv().await
-				}, if voice_open && ready_at.is_some() => {
+				command = voice_controls.recv(), if voice_open && ready_at.is_some() => {
 					let Some(command)=command else {voice_open=false;continue;};
 					if let client_core::voice::Command::ConfirmSession {channel,request,revision}=command {
 						if let Some(event)=calls.confirm_session(channel,request,revision) {emit(event)?;}
@@ -2076,7 +2082,9 @@ async fn run_session(
 					}
 					let connect=if let client_core::voice::Command::Join{channel,..}=command {Some(channel)}else{None};
 					let stream=matches!(command,client_core::voice::Command::StartStream{..}|client_core::voice::Command::StopStream{..}|client_core::voice::Command::WatchStream{..}|client_core::voice::Command::StopWatching{..});
-					let packet=match if stream {calls.stream_packet(command,owner_id)} else {calls.packet(command)} {
+					// Keep consuming the bounded control queue even when paced voice state
+					// cannot send. Calls coalesces state in place; leave and join stay prompt.
+					let packet=match if stream {calls.stream_packet(command,owner_id)} else {calls.paced_packet(command,voice_send_at)} {
 						Ok(packet)=>packet,
 						Err(_) => {
 							match command {
@@ -2123,22 +2131,24 @@ async fn run_session(
 				}
 				changed = subscriptions.changed(), if subscriptions_open && ready_at.is_some() => {
 					subscriptions_open = changed.is_ok();
-					subscription_due = Some(Instant::now() + MEMBER_SUBSCRIPTION_DEBOUNCE);
+					subscription_due = Some(member_subscription_due(&mut subscription_limit, Instant::now()));
 				}
 				_ = tokio::time::sleep_until(subscription_deadline.unwrap_or(ready_deadline)),
 					if subscription_deadline.is_some() && ready_at.is_some() =>
 				{
-					// If a new selection races the timer, give it a full debounce interval.
+					// Wait for late selections only within the current debounce window.
+					let now = Instant::now();
 					match subscriptions.has_changed() {
-						Ok(true) => {
+						Ok(true) if subscription_limit.is_none_or(|limit| now < limit) => {
 							drop(subscriptions.borrow_and_update());
-							subscription_due = Some(Instant::now() + MEMBER_SUBSCRIPTION_DEBOUNCE);
+							subscription_due = Some(member_subscription_due(&mut subscription_limit, now));
 							continue;
 						}
 						Err(_) => subscriptions_open = false,
-						Ok(false) => {}
+						Ok(_) => {}
 					}
 					subscription_due = None;
+					subscription_limit = None;
 					// The watch has one selected channel. Leave the old list and only send
 					// the latest selection, including a close of the pane.
 					let subscription = if subscriptions_open {
@@ -2347,6 +2357,7 @@ async fn run_session(
 										shared_presence=presence::Pending::shared();
 										active_members = None; members_deadline = None;
 										subscription_due = subscriptions_open.then(Instant::now);
+										subscription_limit = None;
 										// A new session holds no channel ranges.
 										ranged = RangedGuilds::default();
 										let mut envelope = ready::decode(packet.d.get().as_bytes()).map_err(|_| diagnosed(emit, Failure::ProtocolAt("Gateway login: invalid READY identity or relationships"), ready::diagnose(packet.d.get().as_bytes())))?;
@@ -2954,6 +2965,9 @@ mod tests {
 		// A timer heartbeat may already be queued before the preceding dispatch is read.
 		for _ in 0..4 {
 			let heartbeat = packet(socket).await;
+			if heartbeat["op"] == 41 {
+				continue;
+			}
 			assert_eq!(heartbeat["op"], 40);
 			send(socket, json!({"op":11,"d":null})).await;
 			if heartbeat["d"]["seq"] == sequence {
@@ -2967,6 +2981,121 @@ mod tests {
 			"user":{"id":"1","username":"synthetic"}, "session_id":session,
 			"resume_gateway_url":"wss://gateway.discord.gg/", "guilds":[], "private_channels":[]
 		}})
+	}
+
+	#[tokio::test]
+	async fn voice_queue_keeps_draining_when_the_send_budget_is_empty() {
+		use client_core::voice::Command;
+
+		async fn voice_state(socket: &mut WebSocketStream<TcpStream>) -> Value {
+			loop {
+				let frame = packet(socket).await;
+				match frame["op"].as_u64() {
+					Some(4) => return frame["d"].clone(),
+					Some(40) => send(socket, json!({"op":11,"d":null})).await,
+					Some(13 | 41) => {}
+					other => panic!("unexpected outbound opcode: {other:?}"),
+				}
+			}
+		}
+
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+		let (controls, receive) = mpsc::channel(8);
+		let (finished, terminal) = tokio::sync::oneshot::channel();
+		let server = async {
+			let (stream, _) = listener.accept().await.unwrap();
+			let mut socket = accept_async(stream).await.unwrap();
+			send(&mut socket, json!({"op":10,"d":{"heartbeat_interval":120000}})).await;
+			assert_eq!(packet(&mut socket).await["op"], 2);
+			let mut snapshot = ready(1, "synthetic-voice-budget");
+			snapshot["d"]["private_channels"] =
+				json!([{"id":"2","type":1,"recipients":[{"id":"3","username":"Peer"}]}]);
+			send(&mut socket, snapshot).await;
+			acknowledge(&mut socket, 1).await;
+			let channel = Id(2);
+			let request = 7;
+			controls
+				.try_send(Command::Join {
+					channel,
+					request,
+					mute: false,
+					deaf: false,
+					ring: false,
+				})
+				.unwrap();
+			assert_eq!(voice_state(&mut socket).await["channel_id"], "2");
+			for _ in 0..SendBudget::CAPACITY {
+				acknowledge(&mut socket, 1).await;
+			}
+
+			tokio::time::pause();
+			let before = Instant::now();
+			for index in 0..24 {
+				controls
+					.send(Command::SetMute {
+						channel,
+						request,
+						mute: index % 2 == 1,
+						deaf: false,
+					})
+					.await
+					.unwrap();
+				controls
+					.send(Command::SetCamera {
+						channel,
+						request,
+						enabled: index % 2 == 1,
+					})
+					.await
+					.unwrap();
+			}
+			for _ in 0..8 {
+				if controls.capacity() == controls.max_capacity() {
+					break;
+				}
+				tokio::task::yield_now().await;
+			}
+			assert_eq!(controls.capacity(), controls.max_capacity());
+			assert_eq!(
+				Instant::now(),
+				before,
+				"reading voice commands must not wait for a token"
+			);
+			tokio::time::advance(SendBudget::REFILL).await;
+			tokio::time::resume();
+			let state = voice_state(&mut socket).await;
+			assert_eq!(state["self_mute"], true);
+			assert_eq!(state["self_video"], true);
+			controls.try_send(Command::Leave { channel, request }).unwrap();
+			assert!(voice_state(&mut socket).await["channel_id"].is_null());
+			socket
+				.close(Some(CloseFrame {
+					code: CloseCode::from(4004),
+					reason: "synthetic stop".into(),
+				}))
+				.await
+				.unwrap();
+			terminal.await.unwrap();
+		};
+		let client = async {
+			let result = run_inner(
+				Arc::new(SessionSecret::from_owner_input("synthetic-voice-budget".into()).unwrap()),
+				"wss://gateway.discord.gg/".into(),
+				watch::channel(None).1,
+				receive,
+				None,
+				|_| Ok(()),
+				Some(&endpoint),
+			)
+			.await;
+			finished.send(()).unwrap();
+			result
+		};
+		let ((), result) = timeout(Duration::from_secs(15), async { tokio::join!(server, client) })
+			.await
+			.unwrap();
+		assert_eq!(result, Err(Failure::Expired));
 	}
 
 	#[tokio::test]
@@ -3971,8 +4100,9 @@ mod tests {
 
 #[cfg(test)]
 mod member_tests {
+	use super::tests::{acknowledge, packet, send};
 	use super::*;
-	use serde_json::json;
+	use serde_json::{Value, json};
 
 	fn person(list: &ActiveMembers, index: usize) -> &Member {
 		match list.slots[index].as_ref().unwrap() {
@@ -4806,9 +4936,13 @@ mod member_tests {
 
 	#[tokio::test]
 	async fn subscription_burst_sends_only_the_final_channel_and_ranges() {
+		use tokio::net::TcpListener;
+		use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
 		let (selection, receive) = watch::channel(None);
+		let (finished, terminal) = tokio::sync::oneshot::channel();
 		let final_channel = 210_u64;
 		let synchronized = std::cell::Cell::new(false);
 		let server = async {
@@ -4875,31 +5009,55 @@ mod member_tests {
 				}))
 				.await
 				.unwrap();
+			terminal.await.unwrap();
 		};
-		let client = run_inner(
-			Arc::new(SessionSecret::from_owner_input("synthetic-member-budget".into()).unwrap()),
-			"wss://gateway.discord.gg/".into(),
-			receive,
-			mpsc::channel(1).1,
-			None,
-			|event| {
-				if let Event::Members(list) = event {
-					assert_eq!(list.channel, Id(final_channel));
-					assert_eq!(list.request, final_channel);
-					assert_eq!(list.ranges, [[100, 199]]);
-					if list.freshness == Freshness::Fresh {
-						synchronized.set(true);
+		let client = async {
+			let result = run_inner(
+				Arc::new(SessionSecret::from_owner_input("synthetic-member-budget".into()).unwrap()),
+				"wss://gateway.discord.gg/".into(),
+				receive,
+				mpsc::channel(1).1,
+				None,
+				|event| {
+					if let Event::Members(list) = event {
+						assert_eq!(list.channel, Id(final_channel));
+						assert_eq!(list.request, final_channel);
+						assert_eq!(list.ranges, [[100, 199]]);
+						if list.freshness == Freshness::Fresh {
+							synchronized.set(true);
+						}
 					}
-				}
-				Ok(())
-			},
-			Some(&endpoint),
-		);
+					Ok(())
+				},
+				Some(&endpoint),
+			)
+			.await;
+			finished.send(()).unwrap();
+			result
+		};
 		let ((), result) = timeout(Duration::from_secs(15), async { tokio::join!(server, client) })
 			.await
 			.unwrap();
 		assert_eq!(result, Err(Failure::Expired));
 		assert!(synchronized.get());
+	}
+
+	#[test]
+	fn continuous_member_changes_keep_the_first_refresh_deadline() {
+		let start = Instant::now();
+		let mut limit = None;
+		assert_eq!(
+			member_subscription_due(&mut limit, start),
+			start + MEMBER_SUBSCRIPTION_DEBOUNCE
+		);
+		let max_due = start + MEMBER_SUBSCRIPTION_MAX_WAIT;
+		for elapsed in [250, 500, 750, 1000, 1250] {
+			let now = start + Duration::from_millis(elapsed);
+			assert_eq!(
+				member_subscription_due(&mut limit, now),
+				(now + MEMBER_SUBSCRIPTION_DEBOUNCE).min(max_due)
+			);
+		}
 	}
 
 	/// Owner report: a large server's list loaded once, but after visiting another server it

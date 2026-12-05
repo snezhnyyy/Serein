@@ -54,7 +54,7 @@ pub(super) struct Calls {
 	/// Last `(self_mute, self_deaf, self_video)` handed to the wire, and when.
 	/// The socket owner rolls this back with `state_send_failed` if sending fails.
 	sent_state: Option<((bool, bool, bool), Instant)>,
-	/// A coalesced mute/deafen change is sent when this passes; only the newest state goes out.
+	/// A coalesced mute/deafen/camera change is sent when this passes.
 	pub(super) state_deadline: Option<Instant>,
 	departing: Option<(Id, u64)>,
 	departing_guild: Option<Id>,
@@ -292,6 +292,14 @@ impl Calls {
 		}))
 	}
 	pub(super) fn packet(&mut self, command: Command) -> Result<Option<Frame>, Failure> {
+		self.paced_packet(command, Instant::now())
+	}
+
+	pub(super) fn paced_packet(
+		&mut self,
+		command: Command,
+		send_at: Instant,
+	) -> Result<Option<Frame>, Failure> {
 		let (channel, guild) = match command {
 			Command::Sync { channel } => {
 				if self.allowed.get(&channel) != Some(&None) {
@@ -392,17 +400,11 @@ impl Calls {
 				}
 				self.muted = mute || deaf;
 				self.deafened = deaf;
-				// Idempotent against what Discord already has; a burst waits for the window.
-				match self.sent_state {
-					Some((sent, _)) if sent == (self.muted, self.deafened, self.camera) => {
-						self.state_deadline = None;
-						return Ok(None);
-					}
-					Some((_, at)) if at.elapsed() < STATE_COALESCE => {
-						self.state_deadline.get_or_insert(at + STATE_COALESCE);
-						return Ok(None);
-					}
-					_ => {}
+				let due = self
+					.sent_state
+					.map_or(send_at, |(_, sent)| send_at.max(sent + STATE_COALESCE));
+				if self.defer_state(due) {
+					return Ok(None);
 				}
 				(Some(channel), self.active_guild)
 			}
@@ -418,6 +420,12 @@ impl Calls {
 					return Err(Failure::Forbidden);
 				}
 				self.camera = enabled;
+				// A camera-off command still goes out after channel access is revoked.
+				if self.allowed.get(&channel) == Some(&self.active_guild)
+					&& self.defer_state(send_at)
+				{
+					return Ok(None);
+				}
 				(Some(channel), self.active_guild)
 			}
 			Command::ConfirmSession { .. }
@@ -431,6 +439,15 @@ impl Calls {
 		};
 		Ok(Some(self.state_frame(channel, guild)))
 	}
+
+	fn defer_state(&mut self, due: Instant) -> bool {
+		let unchanged = self
+			.sent_state
+			.is_some_and(|(sent, _)| sent == (self.muted, self.deafened, self.camera));
+		self.state_deadline = (!unchanged && due > Instant::now()).then_some(due);
+		unchanged || self.state_deadline.is_some()
+	}
+
 	fn state_frame(&mut self, channel: Option<Id>, guild: Option<Id>) -> Frame {
 		self.sent_state = Some(((self.muted, self.deafened, self.camera), Instant::now()));
 		self.state_deadline = None;
@@ -442,7 +459,7 @@ impl Calls {
 		self.sent_state = None;
 		self.state_deadline = self.active.map(|_| Instant::now());
 	}
-	/// Sends the newest coalesced mute/deafen state, unless it already matches the wire.
+	/// Sends the newest coalesced voice state, unless it already matches the wire.
 	pub(super) fn flush_state(&mut self) -> Option<Frame> {
 		self.state_deadline = None;
 		let (channel, _) = self.active?;

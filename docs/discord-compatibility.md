@@ -3508,9 +3508,12 @@ does not establish the current Electron application's complete behavior.
   retains the resume cursor and shares the three-recovery, 30-minute budget
   with unreadable traffic. Once that budget is spent, recovery stops.
   On each connection, a 12-token bucket refills one token every 750 ms and
-  accounts for outgoing Gateway events. Identify, Resume and required heartbeats
-  can send even when the bucket is empty. Member subscriptions coalesce rapid
-  selections into the latest requested channel after a 300 ms debounce.
+  accounts for outgoing Gateway events. Identify, Resume, required heartbeats,
+  and explicit voice actions such as leaving a call can send when the bucket is
+  empty. Mute, deafen and camera changes coalesce to the latest state while
+  awaiting send capacity. Member subscriptions combine rapid selections with a
+  300 ms quiet period and at most one second of debounce before the send budget
+  applies.
   The recovery and pacing changes are live-unverified.
 - Voice 4021 (rate limit) and 4022 (call terminated) join 4014 in terminal call
   handling, preventing the desktop automatic rejoin loop.
