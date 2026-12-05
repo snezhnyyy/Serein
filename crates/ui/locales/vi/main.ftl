@@ -2194,6 +2194,7 @@ profile-edit-show-profile-saved = Đã lưu hồ sơ
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Kết nối lại để lưu hồ sơ của bạn.
 # Context: show
+profile-edit-reconnect-to-refresh = Kết nối lại để làm mới hồ sơ của bạn.
 profile-edit-show-reload-profile = Tải lại hồ sơ
 # Context: show
 profile-edit-show-save-changes = Lưu thay đổi

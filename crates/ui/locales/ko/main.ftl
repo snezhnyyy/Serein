@@ -2110,6 +2110,7 @@ profile-edit-show-profile-saved = 프로필 저장됨
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = 프로필을 저장하려면 다시 연결하세요.
 # Context: show
+profile-edit-reconnect-to-refresh = 프로필을 새로 고치려면 다시 연결하세요.
 profile-edit-show-reload-profile = 프로필 새로고침
 # Context: show
 profile-edit-show-save-changes = 변경 사항 저장

@@ -2071,6 +2071,7 @@ profile-edit-show-profile-saved = プロファイルが保存されました
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = 再接続してプロファイルを保存します。
 # Context: show
+profile-edit-reconnect-to-refresh = 再接続してプロフィールを更新してください。
 profile-edit-show-reload-profile = プロファイルをリロードする
 # Context: show
 profile-edit-show-save-changes = 変更を保存する

@@ -2073,6 +2073,7 @@ profile-edit-show-profile-saved = Profil został zapisany
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Połącz się ponownie, aby zapisać swój profil.
 # Context: show
+profile-edit-reconnect-to-refresh = Połącz się ponownie, aby odświeżyć profil.
 profile-edit-show-reload-profile = Załaduj ponownie profil
 # Context: show
 profile-edit-show-save-changes = Zapisz zmiany

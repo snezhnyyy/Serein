@@ -2138,6 +2138,7 @@ profile-edit-show-profile-saved = Profil kaydedildi
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Profilinizi kaydetmek için yeniden bağlanın.
 # Context: show
+profile-edit-reconnect-to-refresh = Profilini yenilemek için yeniden bağlan.
 profile-edit-show-reload-profile = Profili yeniden yükle
 # Context: show
 profile-edit-show-save-changes = Değişiklikleri kaydet
