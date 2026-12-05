@@ -76,3 +76,11 @@ OR Apache-2.0 license. It was generated with development-only FFmpeg and libaom.
 ```sh
 ffmpeg -f lavfi -i 'color=red:s=32x32:r=5:d=0.2' -f lavfi -i 'color=blue:s=32x32:r=5:d=0.2' -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' -c:v libaom-av1 -cpu-used 8 -threads 1 -frames:v 2 -f avif avif-two-colors.avif
 ```
+
+`avif-alpha.avif` uses the same dimensions and frame rate with a separate
+alpha track. The alpha values are zero in the left half and full in the right
+half of each frame. It checks that the color-only video decoder is skipped.
+
+```sh
+ffmpeg -f lavfi -i 'testsrc2=s=32x32:r=5:d=0.4' -f lavfi -i 'nullsrc=s=32x32:r=5:d=0.4,format=gray,geq=lum=if(lt(X\,16)\,0\,255)' -map 0:v -map 1:v -c:v libaom-av1 -cpu-used 8 -threads 1 -frames:v:0 2 -frames:v:1 2 -f avif avif-alpha.avif
+```

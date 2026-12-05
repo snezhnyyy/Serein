@@ -1819,10 +1819,11 @@ async fn load(job: Job) -> Loaded {
 			if cancel.load(Ordering::Acquire) {
 				return Loaded::cancelled(id, key, until);
 			}
+			let avif_source = animated && ui::is_avif_source(&url);
 			let Some(bytes) = fetch(client, &key, url, &mut until).await else {
 				continue;
 			};
-			let avif_sequence = animated && is_avif_sequence(&bytes);
+			let try_animated_proxy = avif_source || (animated && is_avif_sequence(&bytes));
 			let (next_image, next_frames, next_fetched, cancelled) = decode_blocking(
 				id,
 				&key,
@@ -1839,7 +1840,7 @@ async fn load(job: Job) -> Loaded {
 			if next_image.is_none() {
 				continue;
 			}
-			if avif_sequence && next_frames.len() < 2 {
+			if try_animated_proxy && next_frames.len() < 2 {
 				// Keep the opening image while trying the existing animated proxy.
 				stale = next_image;
 				early = None;
@@ -2389,6 +2390,23 @@ fn is_avif_sequence(bytes: &[u8]) -> bool {
 		|| bytes[header + 8..size].chunks_exact(4).any(|brand| brand == b"avis")
 }
 
+/// The platform decoder cannot combine a color track with an auxiliary alpha track.
+/// Leave multi-track sequences to the animated image proxy.
+fn single_avif_track(mut movie: &[u8]) -> Option<()> {
+	let mut has_track = false;
+	while !movie.is_empty() {
+		let (size, _) = bmff_box(movie)?;
+		if &movie[4..8] == b"trak" {
+			if has_track {
+				return None;
+			}
+			has_track = true;
+		}
+		movie = &movie[size..];
+	}
+	has_track.then_some(())
+}
+
 fn avif_sequence_video(bytes: &[u8]) -> Option<Vec<u8>> {
 	if !is_avif_sequence(bytes) {
 		return None;
@@ -2403,10 +2421,14 @@ fn avif_sequence_video(bytes: &[u8]) -> Option<Vec<u8>> {
 	}
 	let mut has_movie = false;
 	while offset < bytes.len() {
-		let (size, _) = bmff_box(&bytes[offset..])?;
+		let (size, header) = bmff_box(&bytes[offset..])?;
 		let kind = &mut video[offset + 4..offset + 8];
 		match &*kind {
-			b"moov" => has_movie = true,
+			b"moov" if !has_movie => {
+				single_avif_track(&bytes[offset + header..offset + size])?;
+				has_movie = true;
+			}
+			b"moov" => return None,
 			// The top-level metadata describes the standalone still image, not the movie.
 			b"meta" => kind.copy_from_slice(b"free"),
 			_ => {}
@@ -4216,6 +4238,32 @@ fn animated_avif_keeps_the_original_track_and_preserves_its_sample_offsets() {
 	assert_eq!(&sequence[ftyp + meta..], &video[ftyp + meta..]);
 	assert!(avif_sequence_video(&sequence[..sequence.len() - 1]).is_none());
 	assert!(avif_sequence_video(b"\0\0\0\x10ftypavif\0\0\0\0").is_none());
+
+	let alpha = include_bytes!("../tests/fixtures/avif-alpha.avif");
+	assert!(is_avif_sequence(alpha));
+	let budget = budget(&key).frames.unwrap();
+	let frames = decode_motion_video_with_cancel(alpha, &budget, &AtomicBool::new(false), |_| {
+		panic!("an alpha sequence must go to the proxy before publishing a frame")
+	});
+	assert!(frames.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Flatpak GStreamer runtime and an AV1 decoder"]
+fn animated_avif_uses_both_timed_frames_in_the_platform_decoder() {
+	let key = "media:va:32x32:https://cdn.discordapp.com/attachments/1/2/picture.avif";
+	let budget = budget(key).frames.unwrap();
+	let frames = decode_motion_video_with_cancel(
+		include_bytes!("../tests/fixtures/avif-two-colors.avif"),
+		&budget,
+		&AtomicBool::new(false),
+		|_| {},
+	)
+	.expect("GStreamer should decode the AV1 animation track");
+	assert_eq!(frames.len(), 2);
+	assert_eq!(frames[0].0, Duration::from_millis(200));
+	assert_ne!(frames[0].1.pixels, frames[1].1.pixels);
 }
 
 #[test]
