@@ -505,6 +505,23 @@ impl Connection {
                 // One local release may wait for queue space; later joins cannot overtake it.
                 let mut pending_abandonment=None;
                 let mut pending_leave=None;
+                let mut pending_state=PendingVoiceState::default();
+                let start_ringing=|channel,request,recipient,stop| {
+                    let api=api.clone();let emit=emit.clone();let voice_send=voice_send.clone();let finished=finished.clone();let ring_wake=wake.clone();
+                    let takeover=takeover_send.subscribe();
+                    AbortTask(tokio::spawn(async move {
+                        let result=tokio::select! {
+                            biased;
+                            _=wait_for_takeover(takeover,(channel,request))=>return,
+                            result=api.ring_call(channel,recipient,stop)=>result,
+                        };
+                        if let Err(failure)=result {
+                            if !stop {let _=voice_send.try_send(client_core::voice::Command::Leave{channel,request});}
+                            let _=emit(Event::Voice(client_core::voice::Event::Failed{channel,request,message:failure.label()}));
+                            if failure.ends_session(){api.stop_with(failure);publish_terminal(&finished, api.stop_reason().unwrap_or(failure));ring_wake.request_repaint();}
+                        }
+                    }))
+                };
                 loop {
                     tokio::select! {
                         failure=api.terminal_failure()=>{return Err(failure);}
@@ -525,11 +542,19 @@ impl Connection {
                                 pending_abandonment=None;
                             }
                         }
-                        permit=voice_send.reserve(), if pending_leave.is_some() && *voice_availability.borrow()=> {
-                            let leave=pending_leave.take().expect("pending leave");
-                            // A replacement session has no membership from the old one.
-                            if !voice_session.has_changed().unwrap_or(true) && let Ok(permit)=permit {
+                        permit=voice_send.reserve(), if (pending_leave.is_some() || pending_state.has_pending()) && *voice_availability.borrow() && !voice_session.has_changed().unwrap_or(true)=> {
+                            // Read availability again after waiting for space. A fresh session
+                            // must never receive controls belonging to the previous call.
+                            if voice_session.has_changed().unwrap_or(true) || !*voice_availability.borrow() {continue;}
+                            let Ok(permit)=permit else {break;};
+                            if let Some((leave,ring))=pending_leave.take() {
+                                let client_core::voice::Command::Leave{channel,request}=leave else {unreachable!("queued leave")};
                                 permit.send(leave);
+                                if let Some((recipient, stop))=ring {
+                                    ringing=Some(start_ringing(channel,request,recipient,stop));
+                                }
+                            } else if let Some(control)=pending_state.take(voice_request,*takeover_receive.borrow()) {
+                                permit.send(control);
                             }
                         }
                         changed=takeover_receive.changed()=> {
@@ -588,6 +613,7 @@ impl Connection {
                                 voice_session.borrow_and_update();
                                 voice_request=None;
                                 pending_leave=None;
+                                pending_state=PendingVoiceState::default();
                                 pending_abandonment=None;
                                 drop(ringing.take());
                                 drop(recipient_ringing.take());
@@ -804,17 +830,21 @@ impl Connection {
                                     if let Some(error)=queue_confirmation(&voice_send,control,voice_request,*voice_availability.borrow()) {report_confirmation_failure(&confirmation_report,generation,error,voice_request,&wake);}
                                     continue;
                                 }
-                                if abandonment_blocks_join(pending_abandonment.or(pending_leave),control) {
+                                if abandonment_blocks_join(pending_abandonment.or(pending_leave.map(|(leave,_)|leave)),control) {
                                     emit(Event::Voice(E::Failed{channel,request,message:"Previous call is releasing locally; retry joining after it finishes"}))?;continue;
                                 }
-                                if !*voice_availability.borrow() && matches!(control,V::Leave{..}) {
+                                if matches!(control,V::Leave{..}) {
                                     if voice_request.is_some_and(|(id,r,_)|id==channel && r==request) {
-                                        voice_request=None;
-                                        pending_leave=Some(control);
+                                        drop(ringing.take());drop(recipient_ringing.take());
+                                        let dm=dm_channels.lock().map_err(|_|Failure::Protocol)?.contains_key(&channel);
+                                        let ring=ring_action(control,own_id(&identity.borrow()),&mut voice_request,dm).map_err(|()|Failure::Protocol)?;
+                                        pending_leave=Some((control,ring));
+                                        pending_state=PendingVoiceState::default();
                                         recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;
                                     }
                                     continue;
                                 }
+                                if pending_state.update(control,voice_request) {continue;}
                                 if !*voice_availability.borrow() {
                                     if let Some(failure)=voice_offline_failure(control) {emit(Event::Voice(failure))?;}
                                     continue;
@@ -823,7 +853,6 @@ impl Connection {
                                     emit(Event::Voice(E::Failed{channel,request,message:"Call attempt ended; join again to start a new attempt"}))?;continue;
                                 }
                                 if matches!(control,V::Join{..}) {drop(ringing.take());drop(recipient_ringing.take());}
-                                if let V::Leave{channel,request}=control && voice_request.is_some_and(|(id,r,_)|id==channel && r==request) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
                                 let ring=match ring_action(control,own_id(&identity.borrow()),&mut voice_request,dm_channels.lock().map_err(|_|Failure::Protocol)?.contains_key(&channel)) {
                                     Ok(action)=>action,
                                     Err(())=>{emit(Event::Voice(E::Failed{channel,request,message:"Call action expired; no ringing request was sent"}))?;continue;}
@@ -841,20 +870,7 @@ impl Connection {
                                 }
                                 if let Some((recipient,stop))=ring {
                                     drop(ringing.take());
-                                    let api=api.clone();let emit=emit.clone();let voice_send=voice_send.clone();let finished=finished.clone();let ring_wake=wake.clone();
-                                    let takeover=takeover_receive.clone();
-                                    ringing=Some(AbortTask(tokio::spawn(async move {
-                                        let result=tokio::select! {
-                                            biased;
-                                            _=wait_for_takeover(takeover,(channel,request))=>return,
-                                            result=api.ring_call(channel,recipient,stop)=>result,
-                                        };
-                                        if let Err(failure)=result {
-                                            if !stop {let _=voice_send.try_send(V::Leave{channel,request});}
-                                            let _=emit(Event::Voice(E::Failed{channel,request,message:failure.label()}));
-                                            if failure.ends_session(){api.stop_with(failure);publish_terminal(&finished, api.stop_reason().unwrap_or(failure));ring_wake.request_repaint();}
-                                        }
-                                    })));
+                                    ringing=Some(start_ringing(channel,request,recipient,stop));
                                 }
                                 continue;
                             }
@@ -1984,6 +2000,57 @@ fn queue_join(
 	})
 }
 
+#[derive(Default)]
+struct PendingVoiceState {
+	mute: Option<client_core::voice::Command>,
+	camera: Option<client_core::voice::Command>,
+}
+
+impl PendingVoiceState {
+	fn update(
+		&mut self,
+		control: client_core::voice::Command,
+		owner: Option<(model::Id, u64, bool)>,
+	) -> bool {
+		use client_core::voice::Command as V;
+		let (slot, channel, request) = match control {
+			V::SetMute { channel, request, .. } => (&mut self.mute, channel, request),
+			V::SetCamera { channel, request, .. } => (&mut self.camera, channel, request),
+			_ => return false,
+		};
+		if owner.is_some_and(|(id, current, _)| (id, current) == (channel, request)) {
+			*slot = Some(control);
+		}
+		true
+	}
+
+	fn has_pending(&self) -> bool {
+		self.mute.is_some() || self.camera.is_some()
+	}
+
+	fn take(
+		&mut self,
+		owner: Option<(model::Id, u64, bool)>,
+		taken_over: Option<(model::Id, u64)>,
+	) -> Option<client_core::voice::Command> {
+		use client_core::voice::Command as V;
+		while let Some(control) = self.mute.take().or_else(|| self.camera.take()) {
+			let (channel, request) = match control {
+				V::SetMute { channel, request, .. } | V::SetCamera { channel, request, .. } => {
+					(channel, request)
+				}
+				_ => unreachable!("pending voice state"),
+			};
+			if taken_over != Some((channel, request))
+				&& owner.is_some_and(|(id, current, _)| (id, current) == (channel, request))
+			{
+				return Some(control);
+			}
+		}
+		None
+	}
+}
+
 fn abandonment_blocks_join(
 	pending: Option<client_core::voice::Command>,
 	control: client_core::voice::Command,
@@ -2102,6 +2169,64 @@ fn scope_history_failure(event: Event, channel: model::Id, request: u64) -> Even
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn queued_voice_state_keeps_latest_values_for_the_current_call() {
+		use super::PendingVoiceState;
+		use client_core::voice::Command as V;
+		use model::Id;
+
+		let channel = Id(4);
+		let owner = Some((channel, 7, true));
+		let mut pending = PendingVoiceState::default();
+		for enabled in [true, false] {
+			assert!(pending.update(
+				V::SetCamera {
+					channel,
+					request: 7,
+					enabled,
+				},
+				owner,
+			));
+			assert!(pending.update(
+				V::SetMute {
+					channel,
+					request: 7,
+					mute: true,
+					deaf: enabled,
+				},
+				owner,
+			));
+		}
+		assert!(pending.update(
+			V::SetCamera {
+				channel,
+				request: 6,
+				enabled: true,
+			},
+			owner,
+		));
+		assert!(matches!(
+			pending.take(owner, None),
+			Some(V::SetMute { mute: true, deaf: false, .. })
+		));
+		assert!(matches!(
+			pending.take(owner, None),
+			Some(V::SetCamera { enabled: false, .. })
+		));
+		assert!(!pending.has_pending());
+
+		pending.update(
+			V::SetCamera {
+				channel,
+				request: 7,
+				enabled: true,
+			},
+			owner,
+		);
+		assert!(pending.take(owner, Some((channel, 7))).is_none());
+		assert!(!pending.has_pending());
+	}
+
 	#[test]
 	fn late_terminal_report_cannot_replace_account_attention_with_credential_expiry() {
 		let (finished, seen) = tokio::sync::watch::channel(None);
