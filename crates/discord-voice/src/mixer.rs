@@ -1,6 +1,7 @@
 //! One bounded decoder and reorder window per authenticated remote speaker.
 use crate::{Frame, crypto::MAX_PARTICIPANTS, jitter::Jitter};
 use opus2::{Channels, Decoder};
+use std::time::Instant;
 
 struct Speaker {
 	user: u64,
@@ -60,9 +61,16 @@ impl Mixer {
 			.find(|s| s.ssrc == ssrc)
 			.map(|s| s.user)
 	}
-	pub fn push(&mut self, ssrc: u32, sequence: u16, opus: Vec<u8>) {
+	pub fn push(
+		&mut self,
+		ssrc: u32,
+		sequence: u16,
+		timestamp: u32,
+		arrival: Instant,
+		opus: Vec<u8>,
+	) {
 		if let Some(speaker) = self.speakers.iter_mut().find(|s| s.ssrc == ssrc) {
-			speaker.jitter.push(sequence, opus);
+			speaker.jitter.push(sequence, timestamp, arrival, opus);
 		}
 	}
 	pub fn clear(&mut self) {
@@ -177,8 +185,9 @@ mod tests {
 			single.announce(user, ssrc).unwrap();
 			// Same sequence from separate SSRCs must never collide or share decoder state.
 			let packet = opus(frequency);
-			together.push(ssrc, 7, packet.clone());
-			single.push(ssrc, 7, packet);
+			let arrival = Instant::now();
+			together.push(ssrc, 7, 0, arrival, packet.clone());
+			single.push(ssrc, 7, 0, arrival, packet);
 		}
 		assert!(together.announce(3, 11).is_err());
 		for _ in 0..2 {
@@ -250,6 +259,7 @@ mod tests {
 			let mut expected = std::collections::VecDeque::new();
 			let mut sequence = 0;
 			let mut played = 0;
+			let start = Instant::now();
 			for tick in 0..18 {
 				// Packets arrive at their actual duration, before the shared 20ms playout tick.
 				let packets = if samples <= 960 {
@@ -270,7 +280,14 @@ mod tests {
 					let length = reference.decode_float(packet, &mut decoded, false).unwrap();
 					assert_eq!(length, samples);
 					expected.extend(decoded[..length].iter().copied());
-					mixer.push(11, sequence, packet.to_vec());
+					let micros = (u64::from(sequence) * samples as u64 * 1_000_000) / 48_000;
+					mixer.push(
+						11,
+						sequence,
+						u32::from(sequence) * samples as u32,
+						start + std::time::Duration::from_micros(micros),
+						packet.to_vec(),
+					);
 					sequence = sequence.wrapping_add(1);
 				}
 				if let Some(frame) = mixer.pop().0 {
@@ -328,7 +345,7 @@ mod tests {
 				);
 				expected.extend(decoded);
 				if sequence != 1 {
-					mixer.push(11, sequence, packet.to_vec());
+					mixer.push(11, sequence, 0, Instant::now(), packet.to_vec());
 				}
 			}
 			assert!(mixer.pop().0.is_none());
