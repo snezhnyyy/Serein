@@ -4381,6 +4381,7 @@ voice-connection-ping-description = Temps aller-retour jusqu'au serveur de signa
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Microphone indisponible · toujours connecté. Choisissez une autre entrée dans les paramètres audio.
 # Context: voice_channel_button
+voice-call-stage-connected = Vocal connecté
 voice-voice-channel-button-connected = , connecté
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = canal vocal

@@ -4375,6 +4375,7 @@ voice-connection-ping-description = Ses sinyal sunucusuna gidiş-dönüş süres
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Mikrofon kullanılamıyor · hala bağlı. Ses ayarlarında başka bir giriş seçin.
 # Context: voice_channel_button
+voice-call-stage-connected = Ses bağlantısı kuruldu
 voice-voice-channel-button-connected = , bağlı
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = ses kanalı

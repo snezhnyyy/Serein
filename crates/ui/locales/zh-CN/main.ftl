@@ -4404,6 +4404,7 @@ voice-connection-ping-description = 到语音信令服务器的往返时间。
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = 麦克风不可用 · 仍保持连接。请在音频设置改选其他输入。
 # Context: voice_channel_button
+voice-call-stage-connected = 语音已连接
 voice-voice-channel-button-connected = ，已连接
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = 语音频道

@@ -4441,6 +4441,7 @@ voice-connection-ping-description = Thời gian khứ hồi tới máy chủ bá
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Không có micrô · vẫn được kết nối. Chọn đầu vào khác trong cài đặt Âm thanh.
 # Context: voice_channel_button
+voice-call-stage-connected = Đã kết nối thoại
 voice-voice-channel-button-connected = , được kết nối
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = kênh thoại

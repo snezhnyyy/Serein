@@ -4404,6 +4404,7 @@ voice-connection-ping-description = 與語音信令伺服器之間的往返時�
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = 麥克風無法使用 · 仍連線中。請在音訊設定改選其他輸入。
 # Context: voice_channel_button
+voice-call-stage-connected = 語音已連線
 voice-voice-channel-button-connected = ，已連線
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = 語音頻道

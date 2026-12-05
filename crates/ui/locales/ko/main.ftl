@@ -4332,6 +4332,7 @@ voice-connection-ping-description = 음성 신호 서버까지의 왕복 시간�
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = 마이크를 사용할 수 없습니다 · 연결은 유지됩니다. 오디오 설정에서 다른 입력을 선택하세요.
 # Context: voice_channel_button
+voice-call-stage-connected = 음성 연결됨
 voice-voice-channel-button-connected = , 연결됨
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = 음성 채널

@@ -4395,6 +4395,7 @@ voice-connection-ping-description = Doba odezvy k signalizačnímu serveru hlasu
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Mikrofon není k dispozici · stále připojen. V nastavení zvuku vyberte jiný vstup.
 # Context: voice_channel_button
+voice-call-stage-connected = Hlasový hovor připojen
 voice-voice-channel-button-connected = , připojeno
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = hlasový kanál

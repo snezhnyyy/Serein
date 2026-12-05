@@ -4414,6 +4414,7 @@ voice-connection-ping-description = Время приёма-передачи д�
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Микрофон недоступен · вы по-прежнему подключены. Выберите другой вход в настройках звука.
 # Context: voice_channel_button
+voice-call-stage-connected = Голос подключён
 voice-voice-channel-button-connected = , подключено
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = голосовой канал

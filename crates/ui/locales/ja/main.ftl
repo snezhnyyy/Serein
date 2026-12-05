@@ -4260,6 +4260,7 @@ voice-voice-card-section-reconnecting = 再接続中…
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = マイクが使用できません · 接続されたままです。オーディオ設定で別の入力を選択します。
 # Context: voice_channel_button
+voice-call-stage-connected = ボイス接続済み
 voice-voice-channel-button-connected = 、接続されています
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = 音声チャンネル

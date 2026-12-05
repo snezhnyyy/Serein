@@ -4268,6 +4268,7 @@ voice-voice-card-section-reconnecting = Ponowne łączenie…
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Mikrofon jest niedostępny, ale połączenie trwa. Wybierz inne urządzenie wejściowe w ustawieniach dźwięku.
 # Context: voice_channel_button
+voice-call-stage-connected = Połączono z kanałem głosowym
 voice-voice-channel-button-connected = , połączono
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = · kanał głosowy

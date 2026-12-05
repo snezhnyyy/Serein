@@ -4381,6 +4381,7 @@ voice-connection-ping-description = Tiempo de ida y vuelta al servidor de señal
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Micrófono no disponible · todavía conectado. Elija otra entrada en la configuración de Audio.
 # Context: voice_channel_button
+voice-call-stage-connected = Voz conectada
 voice-voice-channel-button-connected = , conectado
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = canal de voz

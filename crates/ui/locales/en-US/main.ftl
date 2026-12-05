@@ -4443,6 +4443,7 @@ voice-connection-ping-description = Round-trip time to the voice signaling serve
 # Context: voice_card_section
 voice-voice-card-section-microphone-unavailable-a-still-connected-choose-another-input-in-audio = Microphone unavailable · still connected. Choose another input in Audio settings.
 # Context: voice_channel_button
+voice-call-stage-connected = Voice connected
 voice-voice-channel-button-connected = , connected
 # Context: voice_channel_button
 voice-voice-channel-button-voice-channel = voice channel

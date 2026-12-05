@@ -809,7 +809,6 @@ impl MessagingUi {
 				let locally_muted = self.voice_user_locally_muted(entry.participant.user);
 				let shown = shown_participant(state, entry);
 				inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-					// Deafening implies muted; Discord shows only the headphones then.
 					if shown.deafened || shown.server_deafened {
 						status_icon(
 							ui,
@@ -821,7 +820,8 @@ impl MessagingUi {
 								"voice-voice-participant-deafened"
 							},
 						);
-					} else if shown.muted || shown.server_muted {
+					}
+					if shown.muted || shown.server_muted {
 						status_icon(
 							ui,
 							crate::icons::Icon::MicrophoneSlash,
@@ -1256,6 +1256,9 @@ impl MessagingUi {
 		);
 		// A short stage clips notices and tiles instead of drawing them over the call bar.
 		body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+		if !full {
+			stage_call_status(&mut body_ui, state, channel);
+		}
 		stage_notices(&mut body_ui, &notices);
 		call_failure(
 			&mut body_ui,
@@ -1683,7 +1686,7 @@ impl MessagingUi {
 			})
 			.unwrap_or(rect);
 		if !compact {
-			name_badge(ui, content, "Your screen", None, self.badge_opacity());
+			name_badge(ui, content, "Your screen", &[], self.badge_opacity());
 		}
 	}
 
@@ -1776,7 +1779,7 @@ impl MessagingUi {
 				ui,
 				content,
 				&format!("{name}'s screen"),
-				None,
+				&[],
 				self.badge_opacity(),
 			);
 		}
@@ -1915,7 +1918,7 @@ impl MessagingUi {
 
 	fn watch_stream_button(&self, ui: &mut egui::Ui, rect: egui::Rect, name: &str, enabled: bool) {
 		let opacity = self.badge_opacity();
-		name_badge(ui, rect, &format!("{name}'s screen"), None, opacity);
+		name_badge(ui, rect, &format!("{name}'s screen"), &[], opacity);
 		let font = egui::FontId::new(14.0, design::medium_family(ui.ctx()));
 		let label = "Watch Stream";
 		let galley = ui
@@ -2084,23 +2087,20 @@ impl MessagingUi {
 		} else {
 			design::avatar(&mut avatar_ui, name, avatar_size)
 		};
-		// Mute state reads as Discord's red ring plus the matching slashed glyph.
+		// A single ring and separate glyphs show the participant's audio state.
 		let shown = shown_participant(state, entry);
-		let silenced = if inactive {
-			None
-		} else if shown.deafened || shown.server_deafened {
-			Some(crate::icons::Icon::HeadphonesSlash)
-		} else if shown.muted || shown.server_muted {
-			Some(crate::icons::Icon::MicrophoneSlash)
-		} else if self.voice_user_locally_muted(entry.participant.user) {
-			// Silenced on this device only; the speaker glyph separates it from a microphone mute.
-			Some(crate::icons::Icon::Speaker)
-		} else {
-			None
+		let deafened = shown.deafened || shown.server_deafened;
+		let muted = shown.muted || shown.server_muted;
+		use crate::icons::Icon;
+		let audio_icons: &[Icon] = match (inactive, muted, deafened) {
+			(true, _, _) => &[],
+			(_, true, true) => &[Icon::HeadphonesSlash, Icon::MicrophoneSlash],
+			(_, true, _) => &[Icon::MicrophoneSlash],
+			(_, _, true) => &[Icon::HeadphonesSlash],
+			_ if self.voice_user_locally_muted(entry.participant.user) => &[Icon::Speaker],
+			_ => &[],
 		};
-		if let Some(icon) = silenced
-			&& video.is_none()
-		{
+		if !audio_icons.is_empty() && video.is_none() {
 			ui.painter().circle_stroke(
 				avatar.rect.center(),
 				avatar.rect.width() * 0.5 + 2.0,
@@ -2108,18 +2108,22 @@ impl MessagingUi {
 			);
 			// The badge scales down with small avatars so it never hides the face.
 			let radius = (avatar_size * 0.2).clamp(7.0, 12.0);
-			let badge = avatar.rect.right_bottom() - egui::Vec2::splat(avatar_size * 0.14);
-			ui.painter().circle_filled(badge, radius, STAGE_FILL);
-			ui.painter()
-				.circle_filled(badge, radius - 2.0, colors.badge_fill());
-			crate::icons::paint(
-				ui.painter(),
-				icon,
-				egui::Rect::from_center_size(badge, egui::Vec2::splat(radius)),
-				egui::Color32::WHITE,
-			);
+			for (index, &icon) in audio_icons.iter().enumerate() {
+				let badge = avatar.rect.right_bottom()
+					- egui::Vec2::splat(avatar_size * 0.14)
+					- egui::vec2(index as f32 * (2.0 * radius + 2.0), 0.0);
+				ui.painter().circle_filled(badge, radius, STAGE_FILL);
+				ui.painter()
+					.circle_filled(badge, radius - 2.0, colors.badge_fill());
+				crate::icons::paint(
+					ui.painter(),
+					icon,
+					egui::Rect::from_center_size(badge, egui::Vec2::splat(radius)),
+					egui::Color32::WHITE,
+				);
+			}
 		}
-		if silenced.is_none() && speaking {
+		if audio_icons.is_empty() && speaking {
 			if video.is_none() && frameless {
 				speaking_avatar(ui, &avatar, name);
 			}
@@ -2202,7 +2206,7 @@ impl MessagingUi {
 				ui,
 				rect,
 				name,
-				silenced.filter(|_| video.is_some()),
+				if video.is_some() { audio_icons } else { &[] },
 				self.badge_opacity(),
 			);
 		}
@@ -4147,10 +4151,12 @@ impl MessagingUi {
 							.layout(egui::Layout::top_down(egui::Align::Min)),
 					);
 					notice_ui.set_clip_rect(notice_rect.intersect(ui.clip_rect()));
+					let has_status = self.voice_focus.is_none()
+						&& stage_call_status(&mut notice_ui, state, channel);
 					stage_notices(&mut notice_ui, &notices);
 					call_failure(&mut notice_ui, error, STAGE_TEXT);
 					// Without notices the avatars may use the whole height of a shrunken panel.
-					let body_top = if notices.is_empty() && error.is_none() {
+					let body_top = if !has_status && notices.is_empty() && error.is_none() {
 						top + TILE_GAP
 					} else {
 						notice_ui.cursor().top() + TILE_GAP
@@ -4912,12 +4918,12 @@ fn cover_image(
 	);
 }
 
-/// Bottom-left translucent name plate, optionally with the mute glyph.
+/// Bottom-left translucent name plate, optionally with audio status glyphs.
 fn name_badge(
 	ui: &mut egui::Ui,
 	rect: egui::Rect,
 	name: &str,
-	icon: Option<crate::icons::Icon>,
+	icons: &[crate::icons::Icon],
 	opacity: f32,
 ) {
 	if opacity <= 0.0 {
@@ -4926,7 +4932,7 @@ fn name_badge(
 	let mut painter = ui.painter().clone();
 	painter.multiply_opacity(opacity);
 	let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
-	let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
+	let icon_width = 20.0 * icons.len() as f32;
 	// One line, truncated with an ellipsis; the tile hover text carries the full name.
 	let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, STAGE_TEXT);
 	job.wrap.max_width = (rect.width() * 0.6 - icon_width).max(20.0);
@@ -4943,12 +4949,12 @@ fn name_badge(
 		galley,
 		STAGE_TEXT,
 	);
-	if let Some(icon) = icon {
+	for (index, &icon) in icons.iter().enumerate() {
 		crate::icons::paint(
 			&painter,
 			icon,
 			egui::Rect::from_center_size(
-				egui::pos2(badge.right() - 14.0, badge.center().y),
+				egui::pos2(badge.right() - 14.0 - 20.0 * index as f32, badge.center().y),
 				egui::Vec2::splat(14.0),
 			),
 			design::palette(ui).danger,
@@ -5056,6 +5062,26 @@ fn call_failure(ui: &mut egui::Ui, error: Option<&str>, color: egui::Color32) {
 			});
 		});
 	});
+}
+
+fn stage_call_status(ui: &mut egui::Ui, state: &State, channel: Id) -> bool {
+	let Some(call) = state.voice.active.as_ref().filter(|call| {
+		call.channel == channel && matches!(call.phase, Phase::Waiting | Phase::Connected)
+	}) else {
+		return false;
+	};
+	let color = design::palette(ui).positive;
+	ui.horizontal(|ui| {
+		ui.label(RichText::new(crate::i18n::translate("voice-call-stage-connected")).color(color));
+		if let Some(elapsed) = elapsed_label(call) {
+			ui.label(RichText::new(elapsed).monospace().color(STAGE_MUTED));
+			if ui.is_rect_visible(ui.max_rect()) {
+				ui.ctx()
+					.request_repaint_after(std::time::Duration::from_secs(1));
+			}
+		}
+	});
+	true
 }
 
 fn stage_notices(ui: &mut egui::Ui, notices: &[(String, bool)]) {
@@ -6712,6 +6738,19 @@ mod tests {
 		assert_eq!(elapsed_label(call).as_deref(), Some("02:05:40"));
 		call.phase = Phase::Failed;
 		assert!(elapsed_label(call).is_none());
+		context
+			.run_ui(Default::default(), |ui| {
+				assert!(!stage_call_status(ui, &state, Id(25)));
+			})
+			.drop_without_applying_deltas();
+		state.voice.active.as_mut().unwrap().phase = Phase::Connected;
+		context
+			.run_ui(Default::default(), |ui| {
+				assert!(!stage_call_status(ui, &state, Id(26)));
+				assert!(stage_call_status(ui, &state, Id(25)));
+			})
+			.drop_without_applying_deltas();
+		state.voice.active.as_mut().unwrap().phase = Phase::Failed;
 		state.demo = true;
 		for width in [640.0, 1120.0] {
 			let mut output = context.run_ui(
