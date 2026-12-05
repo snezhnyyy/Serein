@@ -14,13 +14,14 @@ The composer schedules one visible expiry deadline and performs no animation or 
 - `client-core`: single UI-thread state owner, generation-tagged events, composer/send lifecycle, navigation and freshness. Network callbacks never mutate it directly.
 - `session-cache`: one active 500-message / 4 MiB timeline, bounded patches/tombstones. Inactive history goes to `local-store`; no unbounded RAM cache per channel.
 - `discord-api`: fixed Discord origin, verified TLS, no redirects, cookies only in the bounded `https://discord.com` device store (see [storage policy](storage-policy.md#discord-device-state-november-13-2026)), direct routing unless the native Settings > Network proxy/DPI-bypass setting selects a route, four concurrent REST permits, bounded response bodies and conservative shared service cooldown.
-- `discord-gateway`: independent Tokio task; JSON without compression, Hello/ACK/heartbeats, Identify/Resume, bounded initial login retries and persistent reconnection with capped backoff after READY. UI queue overload stops the connection instead of silently losing message mutations.
+- `discord-gateway`: independent Tokio task with JSON over zlib-stream, Hello/ACK/heartbeats, Identify/Resume, bounded initial login retries and persistent reconnection with capped backoff after READY. UI queue overload stops the connection instead of silently losing message mutations.
 - `local-store`: SQLite transactions, global disk ceilings, account-isolated messages/drafts. A dedicated worker serializes operations away from rendering.
 - `platform`: OS credential store, temporary Wry login webview and native file-save dialog. No system profile/token extraction. Credential operations are serialized by a dedicated worker to order saves before logout deletion.
 - `ui`: egui panels, viewport virtualization and multiline composition; typed commands only. No network requests or tokens.
 - `apps/desktop`: wiring, cancellation, bounded queues, native login lifecycle, cache hydration and eframe options. `test-support` is explicitly synthetic; `xtask` and `replay-bench` are development tools.
 
-No generic plugin system, bot SDK or external database is introduced. The `discord-voice` crate provides native DM and guild media in every desktop build.
+The desktop supports permission-scoped Wasm plugins and declarative themes. See [Extensions](extensions.md).
+The `discord-voice` crate provides native DM and guild media in every desktop build.
 
 Loaded threads reuse channel models, selection and history. READY and thread dispatches supply validated guild/parent metadata; the core reconciles scoped active snapshots atomically before removing missing active threads. Removed selected conversations cancel pending history/search and invalidate visible/cache state while preserving drafts. The sidebar builds a bounded two-level parent/thread index with root fallback for malformed parents. Explicit archive browsing shares search/pins' single replaceable read worker and admits at most one transient navigation entry on Open. Active snapshot omission preserves that archived entry; matching Gateway metadata can adopt it. Sidebar forum discovery shares the existing active-post loader for the displayed guild, with one page in flight and at most 200 posts per forum. No subscription expansion is introduced.
 
