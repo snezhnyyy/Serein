@@ -1078,7 +1078,11 @@ impl State {
 			)
 		})
 	}
-	pub(crate) fn reconcile_permissions(&mut self, previous: Option<(Option<bool>, Option<bool>)>) {
+	pub(crate) fn reconcile_permissions(
+		&mut self,
+		previous: Option<(Option<bool>, Option<bool>)>,
+		resync: bool,
+	) {
 		if let Some(channel) = self.selected
 			&& previous != self.permission_access()
 			&& !self.can_read_history(channel)
@@ -1111,7 +1115,10 @@ impl State {
 		{
 			self.voice.preview = None;
 		}
-		if let Some(channel) = self.voice.active.as_ref().map(|call| call.channel)
+		// Resync clears the old permission snapshot. READY can check the rejoining call
+		// against the replacement snapshot before the desktop can send a new join.
+		if !resync
+			&& let Some(channel) = self.voice.active.as_ref().map(|call| call.channel)
 			&& !self.has_voice_access(channel)
 		{
 			self.end_voice_channel(channel);

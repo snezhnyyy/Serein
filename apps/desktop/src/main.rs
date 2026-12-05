@@ -76,7 +76,10 @@ use client_core::{
 };
 use eframe::egui;
 use model::Delivery;
-use std::{sync::Arc, time::Duration};
+use std::{
+	sync::Arc,
+	time::{Duration, Instant},
+};
 use zeroize::Zeroizing;
 
 /// Run explicit offline checks before native startup, or launch the configured desktop client.
@@ -1132,6 +1135,7 @@ struct Desktop {
 	window: Arc<winit::window::Window>,
 	/// The recent-page request whose cached window was already asked for.
 	cached_history_request: Option<(model::Id, u64)>,
+	history_read: HistoryRead,
 	/// The saved maximized state still has to be re-applied once the window is shown.
 	maximize_after_show: bool,
 	monitor_geometry: Option<MonitorKey>,
@@ -1287,7 +1291,7 @@ fn describe_gateway_report(
 		Action::Recovering { wait_secs } => {
 			format!("fresh session {} after {wait_secs} s", report.recoveries)
 		}
-		Action::BudgetSpent => "fresh-session budget spent".to_owned(),
+		Action::BudgetSpent => "recovery budget spent".to_owned(),
 		Action::Stopped => "stopped".to_owned(),
 	};
 	let _ = write!(line, " · {}", report.cause);
@@ -1452,7 +1456,67 @@ fn wants_cached_history(state: &State, channel: model::Id, request: u64) -> bool
 			.iter()
 			.any(|c| c.id == channel && c.supports_text())
 }
+
+/// One foreground REST page, deferred until navigation has settled. Hover preloads
+/// keep their separate bounded queue and can still be adopted by a click.
+#[derive(Default)]
+struct HistoryRead(Option<(u64, Command, Instant)>);
+
+impl HistoryRead {
+	const QUIET: Duration = Duration::from_millis(150);
+
+	fn current(state: &State, command: &Command) -> bool {
+		matches!(command, Command::History { channel, request, .. }
+			if state.selected == Some(*channel) && state.request == *request
+				&& state.history_pending && state.can_read_history(*channel))
+	}
+
+	fn queue(&mut self, state: &State, command: Command, now: Instant) {
+		if Self::current(state, &command) {
+			self.0 = Some((state.generation, command, now + Self::QUIET));
+		}
+	}
+
+	fn poll(
+		&mut self,
+		state: &State,
+		now: Instant,
+		wake_after: impl FnOnce(Duration),
+	) -> Option<Command> {
+		let (generation, command, due) = self.0.as_ref()?;
+		if *generation != state.generation || !Self::current(state, command) {
+			self.0 = None;
+			return None;
+		}
+		if now < *due {
+			wake_after(*due - now);
+			return None;
+		}
+		self.0.take().map(|(_, command, _)| command)
+	}
+}
+
+fn reload_history_after_gateway(state: &mut State) -> Option<Command> {
+	(state.gateway_connected
+		&& state.auth == AuthState::Authenticated
+		&& state.freshness == model::Freshness::Stale
+		&& !state.history_pending
+		&& state
+			.selected
+			.and_then(|id| state.channel(id))
+			.is_some_and(model::Channel::supports_text))
+	.then(|| state.history(None))
+}
+
 impl Desktop {
+	fn poll_history(&mut self, ctx: &egui::Context) {
+		if let Some(command) = self.history_read.poll(&self.state, Instant::now(), |delay| {
+			ctx.request_repaint_after(delay);
+		}) {
+			self.dispatch_command(command);
+		}
+	}
+
 	/// Shows the selected conversation's cached window while its recent page loads.
 	fn load_cached_history(&mut self) {
 		let (state, request) = (&self.state, self.state.request);
@@ -2851,6 +2915,7 @@ impl Desktop {
 				.then(|| platform::window_effects::Blur::new(window.clone())),
 			window,
 			cached_history_request: None,
+			history_read: HistoryRead::default(),
 			maximize_after_show: false,
 			monitor_geometry: None,
 			monitor_period: None,
@@ -3996,6 +4061,15 @@ impl Desktop {
 	}
 	/// Dispatches one queued command to the demo or live transport.
 	fn command(&mut self, command: Command) {
+		if matches!(command, Command::History { .. }) && self.connection.is_some() {
+			self.history_read.queue(&self.state, command, Instant::now());
+			self.load_cached_history();
+			return;
+		}
+		self.dispatch_command(command);
+	}
+
+	fn dispatch_command(&mut self, command: Command) {
 		// The offline preview has no one to tell.
 		if matches!(command, Command::Typing { .. }) && (self.state.demo || self.fixture_only) {
 			return;
@@ -5727,6 +5801,7 @@ impl Desktop {
 		let mut full_window = false;
 		let mut changed_messages = std::collections::BTreeSet::new();
 		let mut refreshed_token = None;
+		let mut gateway_recovered = false;
 		for mut event in events {
 			if event.generation != self.state.generation {
 				continue;
@@ -5753,9 +5828,13 @@ impl Desktop {
 				_ => {}
 			}
 			let takeover_notice = voice::takeover_notice(&self.state, &event.event);
+			if matches!(event.event, Event::Resync) && terminal.is_none() {
+				self.voice.gateway_session_replaced(&mut self.state);
+			}
 			let voice_failure = self.voice.observe(&self.state, &mut event.event);
 			let ready = event.event.ready_navigation().is_some();
 			let resumed = matches!(event.event, Event::Resumed);
+			gateway_recovered |= ready || (resumed && !self.state.gateway_connected);
 			if (ready || resumed)
 				&& let Some(connection) = &self.connection
 			{
@@ -5962,17 +6041,12 @@ impl Desktop {
 					}
 				}
 			}
-			if (ready || resumed)
-				&& self.state.auth == AuthState::Authenticated
-				&& self.state.selected.is_some_and(|selected| {
-					self.state
-						.channels
-						.iter()
-						.any(|channel| channel.id == selected && channel.supports_text())
-				}) {
-				let command = self.state.history(None);
-				self.command(command);
-			}
+		}
+		if terminal.is_none()
+			&& gateway_recovered
+			&& let Some(command) = reload_history_after_gateway(&mut self.state)
+		{
+			self.command(command);
 		}
 		if persist_timeline
 			&& self.state.freshness == model::Freshness::Fresh
@@ -6038,9 +6112,10 @@ impl Desktop {
 			self.state.interrupt_gif_favorites();
 			self.state.interrupt_emoji_frecency();
 			self.connection = None;
+			self.history_read = HistoryRead::default();
 			self.pending_save = None;
 			self.pending_account_save = None;
-			self.voice.stop();
+			self.voice.gateway_stopped(&mut self.state, failure.label());
 			self.messaging.camera_test_requested = false;
 			self.messaging.camera_test_texture = None;
 			// The transport is gone whatever the failure: a stop that does not end the session
@@ -6575,6 +6650,7 @@ impl eframe::App for Desktop {
 		);
 		self.messaging.sync_reading_zoom(ctx);
 		self.poll(ctx);
+		self.poll_history(ctx);
 		if !self.fixture_only {
 			self.spelling.sync(&mut self.messaging);
 		}
@@ -8112,6 +8188,7 @@ impl eframe::App for Desktop {
 		);
 		#[cfg(target_os = "linux")]
 		self.round_window_corners(&ctx, frame);
+		self.poll_history(&ctx);
 		self.frame_metrics.reflows = self.messaging.timeline_reflows();
 		self.frame_metrics.finish();
 	}
@@ -8127,6 +8204,84 @@ fn plaintext_login_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn recovering_gateway_fetches_open_history_once() {
+		let mut state = test_support::demo_state();
+		let generation = state.generation;
+		let channel = state.selected.unwrap();
+		let mut reads = HistoryRead::default();
+		let now = Instant::now();
+		let apply = |state: &mut State, event| state.apply(Envelope { generation, event });
+
+		apply(&mut state, Event::Disconnected);
+		assert!(reload_history_after_gateway(&mut state).is_none());
+		apply(&mut state, Event::Resumed);
+		let command = reload_history_after_gateway(&mut state).unwrap();
+		reads.queue(&state, command, now);
+		apply(&mut state, Event::Resumed);
+		assert!(reload_history_after_gateway(&mut state).is_none());
+		let due = now + HistoryRead::QUIET;
+		assert!(matches!(
+			reads.poll(&state, due, |_| unreachable!()),
+			Some(Command::History { channel: open, request, before: None, after: None })
+				if open == channel && request == state.request
+		));
+		assert!(reads.poll(&state, due, |_| unreachable!()).is_none());
+		let request = state.request;
+		apply(
+			&mut state,
+			Event::History {
+				channel,
+				request,
+				older: false,
+				messages: Vec::new(),
+			},
+		);
+		assert_eq!(state.freshness, model::Freshness::Fresh);
+		assert!(reload_history_after_gateway(&mut state).is_none());
+	}
+
+	#[test]
+	fn back_forward_burst_fetches_only_the_final_channel() {
+		use model::Id;
+		let mut state = test_support::demo_state();
+		let mut reads = HistoryRead::default();
+		let now = Instant::now();
+		let first = state.select(Id(21)).unwrap();
+		let obsolete_request = state.request;
+		reads.queue(&state, first, now);
+		let first = state.select(Id(22)).unwrap();
+		reads.queue(&state, first, now);
+		let mut last = now;
+		for back in [true, false, true] {
+			last += Duration::from_millis(50);
+			let step = if back {
+				state.navigate_back()
+			} else {
+				state.navigate_forward()
+			};
+			reads.queue(&state, step.unwrap().command.unwrap(), last);
+			assert!(reads.poll(&state, last, |_| {}).is_none());
+		}
+		let generation = state.generation;
+		state.apply(Envelope {
+			generation,
+			event: Event::HistoryFailed {
+				channel: Id(21),
+				request: obsolete_request,
+				failure: Failure::Forbidden,
+			},
+		});
+		assert_eq!(state.freshness, model::Freshness::Loading);
+		assert!(state.history_pending);
+		let due = last + HistoryRead::QUIET;
+		assert!(matches!(
+			reads.poll(&state, due, |_| unreachable!()),
+			Some(Command::History { channel: Id(21), request, .. }) if request == state.request
+		));
+		assert!(reads.poll(&state, due, |_| unreachable!()).is_none());
+	}
+
 	#[test]
 	fn gateway_resync_keeps_cached_history_while_revoked_access_still_clears_it() {
 		let mut state = test_support::demo_state();

@@ -2874,11 +2874,12 @@ impl State {
 			});
 			return;
 		}
+		let resync = matches!(envelope.event, Event::Resync);
 		if matches!(envelope.event, Event::Ready { .. } | Event::Resync) {
 			self.startup_warnings = Default::default();
 			self.failure_detail = None;
 		}
-		if matches!(envelope.event, Event::Resync) {
+		if resync {
 			self.read_state.reset();
 			self.notification_preferences = Default::default();
 		}
@@ -4318,13 +4319,17 @@ impl State {
 			}
 			Event::Resumed => {
 				self.member_search = Default::default();
-				self.gateway_connected = true;
-				self.cancel_history();
-				self.freshness = Freshness::Stale;
+				if !std::mem::replace(&mut self.gateway_connected, true) {
+					self.cancel_history();
+					self.freshness = Freshness::Stale;
+				}
 				self.status = "";
 				Ok(())
 			}
 			Event::Resync | Event::PermissionsChanged => {
+				if resync {
+					self.gateway_connected = false;
+				}
 				self.cancel_message_actions();
 				self.cancel_user_action();
 				self.cancel_server_action();
@@ -4343,8 +4348,9 @@ impl State {
 				self.read_state.cancel();
 				self.clear_profile();
 				self.profile_cache.clear();
-				self.disconnect_voice(
+				self.reset_voice_signaling(
 					"Discord session or permissions changed; rejoin after refreshing",
+					resync,
 				);
 				self.member_search = Default::default();
 				self.members = None;
@@ -4398,7 +4404,7 @@ impl State {
 			self.reply = None;
 		}
 		if access_changed {
-			self.reconcile_permissions(previous_access);
+			self.reconcile_permissions(previous_access, resync);
 			if let Some(previous) = previous_member_list {
 				let current = self
 					.selected

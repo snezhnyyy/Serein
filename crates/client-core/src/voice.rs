@@ -1444,6 +1444,9 @@ impl ClientState {
 		}
 	}
 	pub fn disconnect_voice(&mut self, reason: &'static str) {
+		self.reset_voice_signaling(reason, false);
+	}
+	pub(crate) fn reset_voice_signaling(&mut self, reason: &'static str, keep_rejoin: bool) {
 		self.voice.outgoing = None;
 		self.voice.dm_calls.clear();
 		self.voice.dm_participants.clear();
@@ -1452,13 +1455,21 @@ impl ClientState {
 		self.voice.roster.clear();
 		self.voice.preview = None;
 		self.voice.incoming = None;
+		self.voice.departed = None;
+		self.voice.placed = None;
 		if let Some(call) = &mut self.voice.active {
+			call.participants.clear();
+			if keep_rejoin && call.reconnecting.is_some() {
+				call.server_muted = false;
+				call.server_deafened = false;
+				call.channel_started_at = None;
+				return;
+			}
 			call.phase = Phase::Failed;
 			call.camera = false;
 			call.watching = [None; MAX_WATCHED_STREAMS];
 			call.reconnecting = None;
 			call.error.get_or_insert(reason);
-			call.participants.clear();
 		}
 	}
 }

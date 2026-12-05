@@ -58,13 +58,14 @@ fn replay() -> Replay {
 		};
 		assert_eq!((command_channel, command_request), (channel, request));
 		camera_off_emitted = true;
-		let failure =
-			crate::connection::voice_offline_failure(state.gateway_connected, channel, request)
-				.expect("offline call admission must fail");
-		state.apply(Envelope {
-			generation: state.generation,
-			event: Event::Voice(failure),
-		});
+		assert!(
+			crate::connection::voice_offline_failure(voice::Command::SetCamera {
+				channel,
+				request,
+				enabled: false,
+			})
+			.is_none()
+		);
 	}
 	let new_activation_eligible = state.can_camera(channel);
 	let (final_phase, final_camera) = state

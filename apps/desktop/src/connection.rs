@@ -408,6 +408,7 @@ impl Connection {
                 let gateway_recipient_call=recipient_call.clone();
                 let gateway_channels=dm_channels.clone();
                 let (voice_online,mut voice_availability)=watch::channel(false);
+                let (voice_reset,mut voice_session)=watch::channel(0u64);
                 let (takeover_send,mut takeover_receive)=watch::channel(None);
                 let gateway_takeover=takeover_send.clone();
                 let gateway_api=api.clone();let gateway_emit=emit.clone();let terminal_send=finished.clone();
@@ -454,8 +455,9 @@ impl Connection {
                         }
                         if let Event::ChannelChanged(patch)=&event && let model::Patch::Value(kind)=patch.kind && !matches!(kind,1|3) {gateway_channels.lock().map_err(|_|Failure::Protocol)?.remove(&patch.id);}
 
-                        if event.ready_navigation().is_some() || matches!(&event,Event::Resumed) {let _=voice_online.send(true);}
                         if matches!(&event,Event::Disconnected|Event::Resync) {let _=voice_online.send(false);}
+                        if matches!(&event,Event::Resync) {voice_reset.send_modify(|revision|*revision=revision.wrapping_add(1));}
+                        if event.ready_navigation().is_some() || matches!(&event,Event::Resumed) {let _=voice_online.send(true);}
                         if let Event::Voice(client_core::voice::Event::TakenOver{channel,request})=&event {let _=gateway_takeover.send_replace(Some((*channel,*request)));}
                         gateway_emit(event)
                     }).await.err().unwrap_or(Failure::Network).protocol_at("Gateway connection: unsupported handshake or event");
@@ -502,6 +504,7 @@ impl Connection {
                 let mut voice_request=None;
                 // One local release may wait for queue space; later joins cannot overtake it.
                 let mut pending_abandonment=None;
+                let mut pending_leave=None;
                 loop {
                     tokio::select! {
                         failure=api.terminal_failure()=>{return Err(failure);}
@@ -522,13 +525,20 @@ impl Connection {
                                 pending_abandonment=None;
                             }
                         }
+                        permit=voice_send.reserve(), if pending_leave.is_some() && *voice_availability.borrow()=> {
+                            let leave=pending_leave.take().expect("pending leave");
+                            // A replacement session has no membership from the old one.
+                            if !voice_session.has_changed().unwrap_or(true) && let Ok(permit)=permit {
+                                permit.send(leave);
+                            }
+                        }
                         changed=takeover_receive.changed()=> {
                             if changed.is_err() {break;}
                             if release_taken_over(&mut voice_request,*takeover_receive.borrow_and_update()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
                         }
                         changed=voice_availability.changed()=> {
 							if changed.is_err() {break;}
-							if !*voice_availability.borrow_and_update() {drop(ringing.take());drop(recipient_ringing.take());drop(profile.take());drop(stream_preview.take());drop(search.take());voice_request=None;recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;if let Some(cancel)=&upload_cancel {let _=cancel.send(true);}}
+							if !*voice_availability.borrow_and_update() {drop(ringing.take());drop(recipient_ringing.take());drop(profile.take());drop(stream_preview.take());drop(search.take());if let Some(cancel)=&upload_cancel {let _=cancel.send(true);}}
                         }
                         request=upload_receive.recv()=>{
                             let Some(request)=request else {break;};
@@ -572,6 +582,16 @@ impl Connection {
                             })));
                         }
                         command=receive.recv()=>{
+                            // RESUME keeps ownership of the voice request. Only a new session
+                            // invalidates it, even if the availability watch skipped a blip.
+                            if voice_session.has_changed().unwrap_or(false) {
+                                voice_session.borrow_and_update();
+                                voice_request=None;
+                                pending_leave=None;
+                                pending_abandonment=None;
+                                drop(ringing.take());
+                                drop(recipient_ringing.take());
+                            }
                             // Select can admit a queued command before the changed-watch branch.
                             if release_taken_over(&mut voice_request,*takeover_receive.borrow()) {drop(ringing.take());drop(recipient_ringing.take());recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;}
                             let Some(command)=command else {break;};
@@ -784,11 +804,20 @@ impl Connection {
                                     if let Some(error)=queue_confirmation(&voice_send,control,voice_request,*voice_availability.borrow()) {report_confirmation_failure(&confirmation_report,generation,error,voice_request,&wake);}
                                     continue;
                                 }
-                                if abandonment_blocks_join(pending_abandonment,control) {
+                                if abandonment_blocks_join(pending_abandonment.or(pending_leave),control) {
                                     emit(Event::Voice(E::Failed{channel,request,message:"Previous call is releasing locally; retry joining after it finishes"}))?;continue;
                                 }
-                                if let Some(failure)=voice_offline_failure(*voice_availability.borrow(),channel,request) {
-                                    emit(Event::Voice(failure))?;continue;
+                                if !*voice_availability.borrow() && matches!(control,V::Leave{..}) {
+                                    if voice_request.is_some_and(|(id,r,_)|id==channel && r==request) {
+                                        voice_request=None;
+                                        pending_leave=Some(control);
+                                        recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;
+                                    }
+                                    continue;
+                                }
+                                if !*voice_availability.borrow() {
+                                    if let Some(failure)=voice_offline_failure(control) {emit(Event::Voice(failure))?;}
+                                    continue;
                                 }
                                 if join_taken_over(control,*takeover_receive.borrow()) {
                                     emit(Event::Voice(E::Failed{channel,request,message:"Call attempt ended; join again to start a new attempt"}))?;continue;
@@ -1454,7 +1483,7 @@ impl RecipientCalls {
 			event.ready_navigation().is_some()
 				|| !channels.contains_key(&call.channel)
 				|| match event {
-					Event::Disconnected | Event::Resync => true,
+					Event::Resync => true,
 					Event::ChannelCreated(channel) => channel.id == call.channel,
 					Event::ChannelChanged(patch) => patch.id == call.channel,
 					Event::Unavailable(channel)
@@ -1480,9 +1509,7 @@ impl RecipientCalls {
 					_ => false,
 				}
 		});
-		if event.ready_navigation().is_some()
-			|| matches!(event, Event::Disconnected | Event::Resync)
-		{
+		if event.ready_navigation().is_some() || matches!(event, Event::Resync) {
 			self.active = None;
 			self.observed.clear();
 			return invalidates;
@@ -1594,9 +1621,7 @@ impl RecipientCall {
 		channels: &BTreeMap<model::Id, Vec<model::Id>>,
 	) {
 		use client_core::voice::Event as V;
-		if event.ready_navigation().is_some()
-			|| matches!(event, Event::Disconnected | Event::Resync)
-		{
+		if event.ready_navigation().is_some() || matches!(event, Event::Resync) {
 			*active = None;
 			return;
 		}
@@ -1919,15 +1944,22 @@ fn queue_confirmation(
 }
 
 pub(crate) fn voice_offline_failure(
-	available: bool,
-	channel: model::Id,
-	request: u64,
+	control: client_core::voice::Command,
 ) -> Option<client_core::voice::Event> {
-	(!available).then_some(client_core::voice::Event::Failed {
-		channel,
-		request,
-		message: "Voice is disconnected; no call was started",
-	})
+	use client_core::voice::{Command as V, Event as E};
+	match control {
+		V::Join { channel, request, .. } => Some(E::Failed {
+			channel,
+			request,
+			message: "Voice is disconnected; no call was started",
+		}),
+		V::Ring { channel, request } => Some(E::RingFailed {
+			channel,
+			request,
+			message: "Recipient ringing unavailable while disconnected",
+		}),
+		_ => None,
+	}
 }
 
 // A fresh Join can meet the still-full queue just after local release was queued.
@@ -3715,7 +3747,11 @@ mod tests {
 			bytes,
 			(MAX_DM_CALLS + 1) * MAX_PARTICIPANTS * 2 * size_of::<Id>()
 		);
-		assert!(calls.observe(&Event::Disconnected, Id(1), &channels));
+		assert!(!calls.observe(&Event::Disconnected, Id(1), &channels));
+		assert!(!calls.observe(&Event::Resumed, Id(1), &channels));
+		assert_eq!(calls.active.as_ref().unwrap().request, Some(7));
+		assert_eq!(calls.observed.len(), MAX_DM_CALLS);
+		assert!(calls.observe(&Event::Resync, Id(1), &channels));
 		assert!(calls.active.is_none());
 		assert!(calls.observed.is_empty());
 	}

@@ -505,11 +505,49 @@ impl Voice {
 	/// Hang up this device's call. A call it had joined plays the leave cue on the next poll,
 	/// mirroring its local join cue; a call still connecting ends silently.
 	pub fn hang_up(&mut self, state: &State) {
+		if state.voice.active.is_none() {
+			self.rejoin = None;
+		}
 		self.leave_cue |= self
 			.live
 			.as_ref()
 			.is_some_and(|live| live.cues.joined && live.generation == state.generation);
 		self.stop();
+	}
+	pub fn gateway_stopped(&mut self, state: &mut State, reason: &'static str) {
+		self.rejoin = None;
+		self.gateway_check = false;
+		self.stop();
+		state.disconnect_voice(reason);
+	}
+	/// READY replaces the session and its voice state. Respect the existing attempt budget
+	/// and skip departure confirmation, since the old voice membership has already ended.
+	pub fn gateway_session_replaced(&mut self, state: &mut State) {
+		let Some(call) = state
+			.voice
+			.active
+			.as_ref()
+			.filter(|call| call.phase != Phase::Failed)
+		else {
+			return;
+		};
+		let scheduled = call.reconnecting.is_some()
+			&& self.rejoin.as_ref().is_some_and(|rejoin| {
+				rejoin.generation == state.generation
+					&& rejoin.channel == call.channel
+					&& rejoin.at.is_some()
+			});
+		if !scheduled {
+			let _ = self.fail_or_rejoin(
+				state,
+				"Discord session or permissions changed; rejoin after refreshing",
+			);
+		}
+		self.gateway_check = false;
+		if let Some(rejoin) = &mut self.rejoin {
+			rejoin.departed = true;
+			rejoin.departure_confirmed = true;
+		}
 	}
 	pub fn stop_camera(&mut self) {
 		self.camera_restart_deadline = None;
@@ -552,6 +590,9 @@ impl Voice {
 		let call = state.voice.active.as_ref().ok_or("No call was requested")?;
 		if !state.can_call(call.channel) {
 			return Err("Select an existing DM or server voice channel");
+		}
+		if call.reconnecting.is_none() {
+			self.rejoin = None;
 		}
 		let user = state.user.as_ref().ok_or("Sign in before calling")?.id;
 		let channel = state
@@ -931,7 +972,9 @@ impl Voice {
 		let call = state.voice.active.as_ref()?;
 		let (channel, request, camera) = (call.channel, call.request, call.camera);
 		let joined = self.live.as_ref().is_some_and(|live| {
-			live.cues.joined && live.generation == state.generation && live.channel == channel
+			live.cues.joined
+				&& (live.generation, live.channel, live.request)
+					== (state.generation, channel, request)
 		});
 		note(
 			Level::Warn,
@@ -1406,7 +1449,11 @@ impl Voice {
 					phase: Phase::Waiting,
 				});
 			}
-			if live.negotiation.is_none() && live.ring_pending && command.is_none() {
+			if state.gateway_connected
+				&& live.negotiation.is_none()
+				&& live.ring_pending
+				&& command.is_none()
+			{
 				live.ring_pending = false;
 				command = Some(Command::Voice(voice::Command::Ring {
 					channel: live.channel,
@@ -2908,6 +2955,19 @@ mod tests {
 			ui.voice_speaking.contains(&Id(2)),
 			"remote survives local mute"
 		);
+
+		// Once joined, the same media task stays up across a resumed main Gateway.
+		let live = manager.live.as_mut().unwrap();
+		live.cues.joined = true;
+		let transport = live.task.id();
+		for mut event in [Event::Disconnected, Event::Resumed] {
+			assert!(manager.observe(&state, &mut event).is_none());
+			state.apply(client_core::Envelope { generation, event });
+			assert!(manager.poll(&runtime, &mut state, &mut ui, &ctx).is_none());
+			assert_eq!(manager.live.as_ref().unwrap().task.id(), transport);
+			assert_eq!(state.voice.active.as_ref().unwrap().request, request);
+			assert!(manager.rejoin.is_none());
+		}
 	}
 	#[test]
 	fn group_negotiation_uses_the_voice_roster_and_preserves_one_to_one_peer_pinning() {
@@ -3165,6 +3225,55 @@ mod tests {
 				.is_none()
 		);
 		assert!(manager.gateway_check && manager.rejoin.as_ref().unwrap().attempt == 2);
+	}
+	#[test]
+	fn a_replacement_gateway_reuses_the_scheduled_attempt_after_ready() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		state.start_call(Id(25), false).unwrap();
+		let request = state.voice.active.as_ref().unwrap().request;
+		state.reconnect_call(request, 2, "Synthetic media loss");
+		let generation = state.generation;
+		let ready = Event::Ready {
+			user: state.user.clone().unwrap(),
+			guilds: state.guilds.clone(),
+			channels: state.channels.clone(),
+			permissions: test_support::permission_snapshot(&state),
+		};
+		let mut manager = Voice::default();
+		manager.rejoin = Some(Rejoin {
+			generation,
+			channel: Id(25),
+			attempt: 2,
+			at: Some(Instant::now()),
+			recovered: None,
+			camera: false,
+			departed: false,
+			departure_confirmed: false,
+		});
+		manager.gateway_session_replaced(&mut state);
+		state.apply(client_core::Envelope {
+			generation,
+			event: Event::Resync,
+		});
+		let ui = ui::MessagingUi::default();
+		let ctx = egui::Context::default();
+		assert!(manager.poll_rejoin(&mut state, &ui, &ctx).is_none());
+		state.apply(client_core::Envelope { generation, event: ready });
+		assert!(matches!(
+			manager.poll_rejoin(&mut state, &ui, &ctx),
+			Some(Command::Voice(voice::Command::Join {
+				channel: Id(25),
+				request: rejoined,
+				ring: false,
+				..
+			})) if rejoined != request
+		));
+		assert_eq!(manager.rejoin.as_ref().unwrap().attempt, 2);
+		assert!(manager.poll_rejoin(&mut state, &ui, &ctx).is_none());
+		manager.gateway_stopped(&mut state, "Synthetic terminal failure");
+		assert!(manager.rejoin.is_none());
+		assert_eq!(state.voice.active.as_ref().unwrap().phase, Phase::Failed);
 	}
 	#[test]
 	fn a_rejoin_budget_renews_only_after_uninterrupted_health() {
