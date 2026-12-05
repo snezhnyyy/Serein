@@ -1,0 +1,52 @@
+# Fork-only build: the owner's PC does not compile Rust, so every pushed branch is checked and
+# packaged here, and the Windows x64 app is uploaded as a run artifact (Actions -> run -> Artifacts).
+name: fork-windows
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      full_check:
+        description: Run the full `cargo xtask check` (slow) instead of the focused tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: fork-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64:
+    if: github.repository_owner != 'ViceVerse-cz'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2.9.2
+        with:
+          cache-on-failure: true
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Focused tests (voice, gateway, API, client core)
+        if: ${{ !inputs.full_check }}
+        run: cargo test --locked -p discord-voice -p discord-gateway -p discord-api -p client-core
+      - name: Full offline validation
+        if: ${{ inputs.full_check }}
+        run: cargo xtask check
+      - name: Package app (no demo or developer features)
+        run: cargo xtask package
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: serein-windows-x64-${{ github.ref_name == 'main' && 'main' || 'branch' }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
