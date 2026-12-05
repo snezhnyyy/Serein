@@ -185,13 +185,19 @@ Pause and the macOS Fn key, when the OS delivers them to the focused window. The
 persist through the existing device settings. Global availability remains limited by the
 native shortcut adapter; unsupported global bindings continue to work while Serein is focused.
 
-Voice follows Discord's call screens: a black stage with 80px participant avatars (DM calls,
-above the conversation) or 16:9 tiles with name badges (guild channels), a bottom control bar
-of dark pills (mute with settings chevron, camera, screen share, activities, soundboard, more)
-and a red hang-up button, a green "In a call" badge in the header, mute/deafen toggles in the
-account card, and a "Voice Connected" panel above it while connected. While this device's
-screen share is capturing, a live section above "Voice Connected" shows the source, chosen
-height/frame rate and a stop control. Activities and soundboard are shown disabled.
+A click on a guild voice channel joins it and opens the call stage. The chat shortcut opens
+the channel's messages independently. A click on the current call returns to the stage, and
+switching from another call respects the confirmation preference. The blue-grey stage uses
+centred avatars capped at 88 points, rounded tiles, active speaker rings, compact name chips,
+and live stream badges. Simple one-to-one DM calls present standalone avatars.
+
+The call controls and the connected panel expose a split screen-share button. While sharing,
+the menu can stop the stream, open source selection, change supported quality options, toggle
+system audio when supported, and open the local diagnostics folder. Applying a change starts
+a new capture after the previous stream and worker finish. System pickers may ask for source
+selection again. The connected panel shows the active source and chosen quality above the
+connection status, channel, server, and four media actions. Activities and soundboard appear
+as disabled controls. Noise suppression is available through microphone settings.
 
 Settings > Chat also offers an original native adaptation of Equicord's `noBlockedMessages`
 behavior (upstream reference `0d4da19faff378b7f62fd7fd31e78499a5e03e5b`, GPL-3.0-or-later), not

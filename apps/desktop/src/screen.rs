@@ -43,6 +43,12 @@ struct Context {
 	request: u64,
 	stream_request: u64,
 }
+impl Context {
+	fn call_key(self) -> (u64, Id, u64) {
+		(self.generation, self.channel, self.request)
+	}
+}
+
 struct Pending {
 	context: Context,
 	settings: Settings,
@@ -85,6 +91,8 @@ pub(super) struct Screen {
 	live: Option<Live>,
 	closing: Option<Closing>,
 	retiring: Option<mpsc::Receiver<Result<(), Cow<'static, str>>>>,
+	/// At most one user-confirmed replacement, bound to the stream being retired.
+	replacement: Option<(Context, Settings)>,
 	source_scan: Option<SourceScan>,
 	command: Option<Command>,
 	sequence: u64,
@@ -102,6 +110,7 @@ impl Screen {
 		self.pending = None;
 		self.command = None;
 		self.closing = None;
+		self.replacement = None;
 		self.viewers = None;
 		self.viewer_cue = false;
 		// Keep one in-flight OS enumeration tracked until it completes.
@@ -126,6 +135,7 @@ impl Screen {
 
 	/// Stops sharing because something went wrong, and says so once.
 	fn fail(&mut self, message: impl Into<Cow<'static, str>>) {
+		self.replacement = None;
 		let message = message.into();
 		// The share dialog already shows this reason; the log keeps it for a report too. The
 		// log takes fixed text only, so a reason built at run time is recorded by a label.
@@ -231,6 +241,7 @@ impl Screen {
 				// A server-side end names its cause, so it is never mistaken for a local stop.
 				self.status = reason.unwrap_or("Screen sharing stopped").into();
 				if let Some(reason) = reason {
+					self.replacement = None;
 					self.toast = Some((ui::design::Level::Info, (*reason).into()));
 				}
 			}
@@ -275,21 +286,28 @@ impl Screen {
 			}
 			ui.screen.refresh_requested = false;
 			ui.screen.request = None;
+			ui.screen.discard_pending_settings();
 			ui.screen.busy = false;
 			ui.screen.sharing = false;
 			ui.screen.supported = false;
+			ui.screen.audio_supported = false;
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
 			ui.screen.capture_status = None;
 			return None;
 		}
 		ui.screen.supported = discord_voice::screen::supported();
+		ui.screen.audio_supported = discord_voice::screen::audio_supported();
 		let cue = model::notification_preferences::Sound::ViewerJoin;
 		if std::mem::take(&mut self.viewer_cue) && ui.notification_options.allows(cue) {
 			ui.notification_preview = Some(cue);
 			ctx.request_repaint();
 		}
-		if !ui.screen.open && ui.screen.request.is_none() && self.context().is_none() {
+		if !ui.screen.open
+			&& ui.screen.request.is_none()
+			&& self.context().is_none()
+			&& self.replacement.is_none()
+		{
 			ui.screen.sources.clear();
 			ui.screen.selected = None;
 		}
@@ -387,66 +405,58 @@ impl Screen {
 		if let Some(request) = ui.screen.request.take() {
 			match request {
 				ui::screen::Request::Start(settings) => {
-					let requested = ui.screen.context;
-					let valid = settings
-						.valid()
-						.then_some(())
-						.and(call.as_ref())
-						.filter(|call| {
-							requested == Some((call.generation, call.channel, call.request))
-								&& state.generation == call.generation
-								&& state.can_stream(call.channel)
-								&& state.voice.active.as_ref().is_some_and(|active| {
-									active.channel == call.channel
-										&& active.request == call.request
-										&& matches!(
-											active.phase,
-											voice::Phase::Connected | voice::Phase::Waiting
-										)
-								})
-						});
-					if self.context().is_some() || self.retiring.is_some() {
+					if self.context().is_some() || self.retiring.is_some() || self.replacement.is_some() {
+						ui.screen.discard_pending_settings();
 						self.status = "Previous screen share is still closing".into();
 						self.toast = Some((ui::design::Level::Warning, self.status.clone()));
-					} else if let Some(call) = valid {
-						self.sequence = self.sequence.wrapping_add(1).max(1);
-						let context = Context {
-							generation: call.generation,
-							channel: call.channel,
-							request: call.request,
-							stream_request: self.sequence,
-						};
-						self.pending = Some(Pending {
-							context,
-							settings,
-							user: call.user,
-							peer: call.peer,
-							session: Zeroizing::new(call.session.to_owned()),
-							identity: call.identity.clone(),
-							rtc: None,
-							server: None,
-							started: Instant::now(),
-						});
-						self.status = "Requesting screen-share connection…".into();
-						self.command = Some(Command::Voice(voice::Command::StartStream {
-							channel: context.channel,
-							request: context.request,
-							stream_request: context.stream_request,
-						}));
+					} else if let Some(call) =
+						valid_start_call(call.as_ref(), state, ui.screen.context, settings)
+					{
+						self.request_start(call, settings);
+						ui.screen.confirm_settings(settings);
 					} else {
-						self.status = "Screen sharing requires the current connected call".into();
-						self.toast = Some((ui::design::Level::Error, self.status.clone()));
+						ui.screen.discard_pending_settings();
+						self.reject_start();
+					}
+				}
+				ui::screen::Request::Replace(settings) => {
+					if valid_start_call(call.as_ref(), state, ui.screen.context, settings).is_some()
+						&& let Some(live) = &self.live
+						&& Some(live.context.call_key()) == call_context
+						&& live.worker.captured()
+					{
+						self.replacement = Some((live.context, settings));
+						self.request_stop("Stopping screen sharing…");
+					} else {
+						ui.screen.discard_pending_settings();
+						self.reject_start();
 					}
 				}
 				ui::screen::Request::Stop => {
+					self.replacement = None;
+					ui.screen.discard_pending_settings();
 					// Discord cues the end of this device's own share, like its start.
 					let cue = model::notification_preferences::Sound::ScreenShareOff;
 					if self.live.is_some() && ui.notification_options.allows(cue) {
 						ui.notification_preview = Some(cue);
 						ctx.request_repaint();
 					}
-					self.request_stop("Stopping screen sharing…")
+					self.request_stop("Stopping screen sharing…");
 				}
+			}
+		}
+
+		if let Some((previous, settings)) = self.replacement {
+			let next = valid_start_call(call.as_ref(), state, Some(previous.call_key()), settings);
+			if next.is_none() {
+				self.replacement = None;
+				ui.screen.discard_pending_settings();
+			} else if self.context().is_none() && self.retiring.is_none() && self.command.is_none()
+				&& let Some(call) = next
+			{
+				self.replacement = None;
+				self.request_start(call, settings);
+				ui.screen.confirm_settings(settings);
 			}
 		}
 
@@ -557,6 +567,8 @@ impl Screen {
 		{
 			if !closing.timed_out && closing.started.elapsed() >= SIGNAL_TIMEOUT {
 				closing.timed_out = true;
+				self.replacement = None;
+				ui.screen.discard_pending_settings();
 				self.status = "Discord did not acknowledge stopping screen share; leave the call before sharing again".into();
 				self.toast = Some((ui::design::Level::Warning, self.status.clone()));
 			}
@@ -578,6 +590,39 @@ impl Screen {
 			.and_then(|live| live.worker.capture_status());
 		self.command.take()
 	}
+
+	fn request_start(&mut self, call: &Call<'_>, settings: Settings) {
+		self.sequence = self.sequence.wrapping_add(1).max(1);
+		let context = Context {
+			generation: call.generation,
+			channel: call.channel,
+			request: call.request,
+			stream_request: self.sequence,
+		};
+		self.pending = Some(Pending {
+			context,
+			settings,
+			user: call.user,
+			peer: call.peer,
+			session: Zeroizing::new(call.session.to_owned()),
+			identity: call.identity.clone(),
+			rtc: None,
+			server: None,
+			started: Instant::now(),
+		});
+		self.status = "Requesting screen-share connection…".into();
+		self.command = Some(Command::Voice(voice::Command::StartStream {
+			channel: context.channel,
+			request: context.request,
+			stream_request: context.stream_request,
+		}));
+	}
+
+	fn reject_start(&mut self) {
+		self.status = "Screen sharing requires the current connected call".into();
+		self.toast = Some((ui::design::Level::Error, self.status.clone()));
+	}
+
 	fn finish_start(&mut self, runtime: &Runtime, ctx: &egui::Context) {
 		let pending = self.pending.take().expect("complete screen negotiation");
 		let context = pending.context;
@@ -651,6 +696,25 @@ impl Screen {
 		});
 		Ok(())
 	}
+}
+
+fn valid_start_call<'a, 'session>(
+	call: Option<&'a Call<'session>>,
+	state: &State,
+	requested: Option<(u64, Id, u64)>,
+	settings: Settings,
+) -> Option<&'a Call<'session>> {
+	call.filter(|call| {
+		settings.valid()
+			&& requested == Some((call.generation, call.channel, call.request))
+			&& state.generation == call.generation
+			&& state.can_stream(call.channel)
+			&& state.voice.active.as_ref().is_some_and(|active| {
+				active.channel == call.channel
+					&& active.request == call.request
+					&& matches!(active.phase, voice::Phase::Connected | voice::Phase::Waiting)
+			})
+	})
 }
 
 #[cfg(test)]
@@ -730,6 +794,73 @@ mod tests {
 				assert!(screen.pending.is_some() && screen.closing.is_none());
 			}
 		}
+	}
+
+	#[test]
+	fn replacement_waits_for_delete_and_worker_exit_before_starting_again() {
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let ctx = egui::Context::default();
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		let channel = Id(22);
+		state.start_call(channel, false).unwrap();
+		let active = state.voice.active.as_mut().unwrap();
+		active.phase = voice::Phase::Waiting;
+		let context = Context {
+			generation: state.generation,
+			channel,
+			request: active.request,
+			stream_request: 8,
+		};
+		let settings = Settings {
+			source: screen::SourceId::Display(1),
+			width: 1280,
+			height: 720,
+			fps: 60,
+			cursor: true,
+			audio: false,
+		};
+		let (finished, retiring) = mpsc::channel();
+		let mut screen = Screen {
+			retiring: Some(retiring),
+			replacement: Some((context, settings)),
+			sequence: context.stream_request,
+			..Screen::default()
+		};
+		screen.close(context, "Stopping screen sharing…");
+		let mut ui = ui::MessagingUi::default();
+		ui.screen.context = Some(context.call_key());
+		let identity = Identity::generate();
+		let call = || Some(Call {
+			generation: context.generation,
+			channel,
+			request: context.request,
+			user: Id(1),
+			peer: Some(Id(2)),
+			session: "synthetic-session",
+			identity: identity.clone(),
+		});
+		assert!(matches!(
+			screen.poll(&runtime, &state, &mut ui, &ctx, call()),
+			Some(Command::Voice(voice::Command::StopStream { stream_request: 8, .. }))
+		));
+		screen.observe(&state, &mut Event::Voice(voice::Event::Stream {
+			channel,
+			request: context.request,
+			stream_request: 8,
+			event: screen::Event::Deleted { reason: None },
+		}));
+		assert!(screen.poll(&runtime, &state, &mut ui, &ctx, call()).is_none());
+		assert!(ui.screen.busy && screen.pending.is_none());
+		finished.send(Ok(())).unwrap();
+		assert!(matches!(
+			screen.poll(&runtime, &state, &mut ui, &ctx, call()),
+			Some(Command::Voice(voice::Command::StartStream { stream_request: 9, .. }))
+		));
+		assert_eq!(screen.pending.unwrap().settings.fps, 60);
 	}
 
 	fn pending(context: Context, settings: Settings) -> Pending {
