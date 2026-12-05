@@ -2394,6 +2394,7 @@ impl MessagingUi {
 								.unwrap_or_else(|| state.user_display_name(&member.user));
 							let (status, custom, activities, clients) =
 								profiles::member_presence(state, member, guild);
+							let activity_icon = profiles::activity_icon(activities);
 							let subtitle = profiles::subtitle(custom, activities);
 							let in_voice = voice_users.contains(&member.user.id);
 							let voice_label = in_voice.then(|| language.text("member-in-voice"));
@@ -2507,7 +2508,10 @@ impl MessagingUi {
 												.filter(|_| !self.cosmetics.hide_clan_tags);
 											let trailing =
 												profiles::server_tag_width(ui, server_tag)
-													+ if server_tag.is_some() { 5.0 } else { 0.0 };
+													+ if server_tag.is_some() { 5.0 } else { 0.0 }
+													+ activity_icon.map_or(0.0, |_| {
+														profiles::ACTIVITY_ICON_SIZE + 5.0
+													});
 											crate::name_styles::in_row(
 												response.contains_pointer() || response.has_focus(),
 												|| {
@@ -2532,6 +2536,9 @@ impl MessagingUi {
 													)
 												},
 											);
+											if let Some(icon) = activity_icon {
+												profiles::inline_activity_icon(ui, icon);
+											}
 											if let Some(tag) = server_tag {
 												profiles::server_tag(
 													ui,
@@ -2559,17 +2566,6 @@ impl MessagingUi {
 													subtitle.is_some(),
 												);
 												if let Some(subtitle) = subtitle {
-													if activities
-														.first()
-														.is_some_and(profiles::is_spotify)
-													{
-														icons::inline(
-															ui,
-															icons::Icon::Spotify,
-															12.0,
-															colors.positive,
-														);
-													}
 													ui.add(
 														egui::Label::new(
 															RichText::new(subtitle)

@@ -1682,6 +1682,27 @@ pub(crate) fn is_spotify(activity: &model::RichActivity) -> bool {
 	activity.kind == 2 && activity.name.eq_ignore_ascii_case("Spotify")
 }
 
+pub(crate) const ACTIVITY_ICON_SIZE: f32 = 12.0;
+
+pub(crate) fn activity_icon(activities: &[model::RichActivity]) -> Option<Icon> {
+	activities.iter().find_map(|activity| match activity.kind {
+		0 => Some(Icon::GameController),
+		2 if is_spotify(activity) => Some(Icon::Spotify),
+		2 => Some(Icon::Headphones),
+		_ => None,
+	})
+}
+
+pub(crate) fn inline_activity_icon(ui: &mut egui::Ui, icon: Icon) {
+	let colors = design::palette(ui);
+	let tint = if icon == Icon::Spotify {
+		colors.positive
+	} else {
+		colors.muted
+	};
+	icons::inline(ui, icon, ACTIVITY_ICON_SIZE, tint);
+}
+
 fn activity_verb(activity: &model::RichActivity) -> String {
 	crate::i18n::translate_if_key(match activity.kind {
 		0 => "profiles-activity-verb-playing",
@@ -6119,6 +6140,32 @@ mod tests {
 			assert!(avatars.take_requests().is_empty());
 		}
 	}
+	#[test]
+	fn activity_icons_distinguish_games_spotify_and_other_music() {
+		let activity = |kind, name: &str| model::RichActivity {
+			kind,
+			name: name.into(),
+			details: None,
+			state: None,
+			large_text: None,
+			image: None,
+			small_image: None,
+			started_at: None,
+			ends_at: None,
+		};
+		assert_eq!(activity_icon(&[]), None);
+		assert_eq!(activity_icon(&[activity(1, "Stream")]), None);
+		assert_eq!(
+			activity_icon(&[activity(1, "Stream"), activity(0, "Game")]),
+			Some(Icon::GameController),
+		);
+		assert_eq!(activity_icon(&[activity(2, "Spotify")]), Some(Icon::Spotify));
+		assert_eq!(
+			activity_icon(&[activity(2, "Music")]),
+			Some(Icon::Headphones),
+		);
+	}
+
 	#[test]
 	fn dm_presence_does_not_use_a_visible_guild_snapshot() {
 		let mut state = test_support::demo_state();
