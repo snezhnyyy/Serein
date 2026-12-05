@@ -1159,7 +1159,7 @@ impl Calls {
 			}
 			"VOICE_SERVER_UPDATE" => {
 				let mut server: VoiceServerDto = decode(data).map_err(|_| Failure::Protocol)?;
-				let token = Zeroizing::new(std::mem::take(&mut server.token));
+				let token = server.token.take().map(Zeroizing::new);
 				let Some((channel, request)) = self.active else {
 					return Ok(());
 				};
@@ -1172,7 +1172,25 @@ impl Calls {
 				if server.endpoint.as_ref().is_some_and(|s| s.len() > 512) {
 					return Err(Failure::Capacity);
 				}
-				let token = Secret::new(token.to_string())?;
+				server.endpoint = server
+					.endpoint
+					.filter(|endpoint| !endpoint.trim().is_empty());
+				// An update can complete an allocation that supplied its token before the endpoint.
+				let token = match token {
+					Some(token) => Secret::new(token.to_string())?,
+					None => {
+						let (token, endpoint) =
+							self.negotiation_server.as_ref().ok_or(Failure::Protocol)?;
+						if let Some(endpoint) = endpoint {
+							return if server.endpoint.as_ref() == Some(endpoint) {
+								Ok(())
+							} else {
+								Err(Failure::Protocol)
+							};
+						}
+						Secret::new(token.expose().to_owned())?
+					}
+				};
 				if self
 					.negotiation_server
 					.as_ref()
@@ -1924,6 +1942,49 @@ mod tests {
 			}
 			previous = current;
 		}
+		calls
+			.dispatch(
+				"VOICE_SERVER_UPDATE",
+				br#"{"channel_id":"20","endpoint":" \t "}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert_eq!(calls.negotiation_revision, previous);
+		assert!(calls.confirm_session(Id(20), 5, previous).is_none());
+		let allocated = br#"{"channel_id":"20","endpoint":"rtc.discord.media:443/route"}"#;
+		calls
+			.dispatch("VOICE_SERVER_UPDATE", allocated, Some(Id(1)), &emit)
+			.unwrap();
+		let current = calls.negotiation_revision;
+		assert_ne!(previous, current);
+		assert!(matches!(
+			events.lock().unwrap().last(),
+			Some(Event::Voice(voice::Event::Server {
+				request: 5,
+				token: Some(token),
+				endpoint: Some(endpoint),
+				negotiation_revision: Some(revision),
+				..
+			})) if token.expose() == "token-2"
+				&& endpoint == "rtc.discord.media:443/route"
+				&& *revision == current
+		));
+		assert!(calls.confirm_session(Id(20), 5, current).is_some());
+		let emitted = events.lock().unwrap().len();
+		calls
+			.dispatch("VOICE_SERVER_UPDATE", allocated, Some(Id(1)), &emit)
+			.unwrap();
+		assert_eq!(events.lock().unwrap().len(), emitted);
+		assert!(matches!(
+			calls.dispatch(
+				"VOICE_SERVER_UPDATE",
+				br#"{"channel_id":"20","endpoint":"other.discord.media"}"#,
+				Some(Id(1)),
+				&emit,
+			),
+			Err(Failure::Protocol)
+		));
 		assert!(
 			calls
 				.packet(Command::AbandonSession {
@@ -1966,7 +2027,7 @@ mod tests {
 				..
 			})
 		));
-		assert!(calls.confirm_session(Id(20), 5, previous).is_none());
+		assert!(calls.confirm_session(Id(20), 5, current).is_none());
 		assert!(calls.packet(join(6)).unwrap().is_some());
 	}
 	#[test]

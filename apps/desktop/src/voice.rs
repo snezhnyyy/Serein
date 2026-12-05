@@ -115,15 +115,19 @@ struct Pending {
 	guild: Option<Id>,
 	session: Option<Secret>,
 	negotiation_revision: Option<u64>,
-	server: Option<(Secret, String)>,
+	server: Option<(Secret, Option<String>)>,
 	started: Instant,
-	failed_candidate: bool,
+	candidate_failure: Option<&'static str>,
 }
 impl Pending {
+	fn assigned_server(&self) -> Option<(&Secret, &str)> {
+		let (token, endpoint) = self.server.as_ref()?;
+		Some((token, endpoint.as_deref()?))
+	}
 	fn confirm_transport(&self, revision: u64) -> Option<Command> {
-		(!self.failed_candidate
+		(self.candidate_failure.is_none()
 			&& self.session.is_some()
-			&& self.server.is_some()
+			&& self.assigned_server().is_some()
 			&& self.negotiation_revision == Some(revision)
 			&& self.started.elapsed() < Duration::from_secs(30))
 		.then_some(Command::Voice(voice::Command::ConfirmSession {
@@ -167,13 +171,18 @@ impl Pending {
 						token
 							.as_ref()
 							.is_none_or(|token| token.expose() != old.expose())
-							|| endpoint.as_ref() != Some(address)
+							|| assigned_endpoint(endpoint) != address.as_deref()
 					})
 			}
 			_ => false,
 		}
 	}
 }
+
+fn assigned_endpoint(endpoint: &Option<String>) -> Option<&str> {
+	endpoint.as_deref().filter(|value| !value.trim().is_empty())
+}
+
 enum Notice {
 	TransportReady(u64),
 	CameraAvailable(bool),
@@ -569,7 +578,7 @@ impl Voice {
 			negotiation_revision: None,
 			server: None,
 			started: Instant::now(),
-			failed_candidate: false,
+			candidate_failure: None,
 		});
 		note(
 			Level::Info,
@@ -640,7 +649,7 @@ impl Voice {
 				pending.channel = *channel;
 				pending.server = None;
 				pending.negotiation_revision = None;
-				pending.failed_candidate = false;
+				pending.candidate_failure = None;
 				pending.started = Instant::now();
 			}
 			return None;
@@ -758,11 +767,15 @@ impl Voice {
 					}
 				}
 				voice::Event::Server {
-					request, channel, ..
+					request,
+					channel,
+					endpoint,
+					..
 				} if live.generation == state.generation
 					&& *request == live.request
 					&& *channel == live.channel
-					&& live.negotiation.is_none() =>
+					&& live.negotiation.is_none()
+					&& assigned_endpoint(endpoint).is_some() =>
 				{
 					server_changed = true;
 				}
@@ -784,7 +797,7 @@ impl Voice {
 		}
 		let changed = pending.changed(event);
 		if changed {
-			pending.failed_candidate = false;
+			pending.candidate_failure = None;
 		}
 		match event {
 			voice::Event::State {
@@ -814,21 +827,28 @@ impl Voice {
 				negotiation_revision,
 			} if *request == pending.request && *channel == pending.channel => {
 				pending.negotiation_revision = *negotiation_revision;
-				let Some(endpoint) = endpoint.take().filter(|value| !value.trim().is_empty())
-				else {
-					pending.server = None;
-					let _ = token.take();
-					return None;
-				};
-				let Some(token) = token.take() else {
+				let endpoint = endpoint.take().filter(|value| !value.trim().is_empty());
+				let previous = pending.server.take();
+				let token = token.take().or_else(|| {
+					previous
+						.filter(|(_, endpoint)| endpoint.is_none())
+						.map(|(token, _)| token)
+				});
+				let Some(token) = token else {
+					if endpoint.is_none() {
+						return None;
+					}
 					return Some("Discord omitted the voice connection token");
+				};
+				pending.server = Some((token, endpoint));
+				let Some((_, endpoint)) = pending.assigned_server() else {
+					return None;
 				};
 				let has_scheme = endpoint.contains("://");
 				let has_slash = endpoint.contains('/');
 				let has_query = endpoint.contains('?');
 				let discord_media = endpoint.contains(".discord.media");
 				let len = endpoint.len();
-				pending.server = Some((token, endpoint));
 				note(
 					Level::Info,
 					"voice server received",
@@ -870,7 +890,7 @@ impl Voice {
 			negotiation_revision: None,
 			server: None,
 			started: Instant::now(),
-			failed_candidate: false,
+			candidate_failure: None,
 		};
 		note(Level::Info, "following channel move", &[]);
 		self.stop();
@@ -1219,23 +1239,24 @@ impl Voice {
 				.and_then(|live| live.negotiation.as_ref())
 		}) {
 			if pending.started.elapsed() >= Duration::from_secs(30) {
-				// #826: this branch reported a timeout as a permission problem, and the wait that
-				// ran out started at the original join, so record both rather than guess.
 				note(
 					Level::Warn,
-					"connection details missing",
+					"voice join deadline reached",
 					&[
 						(
 							"wait_ms",
 							(pending.started.elapsed().as_millis() as u64).into(),
 						),
-						("redial", pending.failed_candidate.into()),
+						("redial", pending.candidate_failure.is_some().into()),
 					],
 				);
-				return self.fail_or_rejoin(
-                    state,
-                    "Discord did not answer the voice join within 30 seconds; the account may still be in the channel",
-                );
+				let failure = pending
+					.candidate_failure
+					.or_else(|| self.live.as_ref()?.failure.get().copied());
+				let message = failure.unwrap_or(
+					"Discord did not answer the voice join within 30 seconds; the account may still be in the channel",
+				);
+				return self.fail_or_rejoin(state, message);
 			}
 			ctx.request_repaint_after(
 				Duration::from_secs(30).saturating_sub(pending.started.elapsed()),
@@ -1243,10 +1264,10 @@ impl Voice {
 		}
 		if self.retiring.is_none()
 			&& self.pending.as_ref().is_some_and(|p| {
-				!p.failed_candidate
+				p.candidate_failure.is_none()
 					&& p.session.is_some()
 					&& p.negotiation_revision.is_some()
-					&& p.server.is_some()
+					&& p.assigned_server().is_some()
 			}) {
 			let pending = self.pending.take().expect("pending negotiation");
 			let listen_only = permission_mutes_microphone(
@@ -1578,10 +1599,16 @@ impl Voice {
 				&[("reason", reason.into())],
 			);
 			let mut pending = self.live.as_mut().unwrap().negotiation.take().unwrap();
-			pending.failed_candidate = true;
+			pending.candidate_failure = Some(reason);
 			self.stop();
+			state.apply_voice(voice::Event::Progress {
+				channel: pending.channel,
+				request: pending.request,
+				phase: Phase::Connecting,
+			});
 			self.pending = Some(pending);
 			// Only new service credentials can retry. Do not hang up another client's candidate.
+			ui.toasts.push(ui::design::Level::Error, reason);
 			state.status = "Waiting for current voice connection details";
 			ctx.request_repaint_after(Duration::from_millis(50));
 			return None;
@@ -2117,9 +2144,9 @@ impl Voice {
 			.negotiation_revision
 			.ok_or("Missing voice negotiation revision")?;
 		let session_copy = Zeroizing::new(session.expose().to_owned());
-		let (token, endpoint) = pending.server.as_ref().ok_or("Missing voice server")?;
+		let (token, endpoint) = pending.assigned_server().ok_or("Missing voice server")?;
 		let token = Secret::new(token.expose().to_owned()).map_err(|_| "Invalid voice token")?;
-		let endpoint = endpoint.clone();
+		let endpoint = endpoint.to_owned();
 		let credentials = voice::VoiceConnection {
 			channel: pending.channel,
 			request: pending.request,
@@ -3286,7 +3313,7 @@ mod tests {
 		pending.session = Some(Secret::new("synthetic-session".into()).unwrap());
 		pending.server = Some((
 			Secret::new("synthetic-token".into()).unwrap(),
-			"synthetic.discord.media".into(),
+			Some("synthetic.discord.media".into()),
 		));
 		pending.negotiation_revision = Some(2);
 		let started = pending.started;
@@ -3345,13 +3372,13 @@ mod tests {
 				.is_none()
 		);
 		manager.pending.as_mut().unwrap().generation = state.generation;
-		manager.pending.as_mut().unwrap().failed_candidate = true;
+		manager.pending.as_mut().unwrap().candidate_failure = Some("Synthetic failure");
 		assert!(
 			manager
 				.observe(&state, &mut failure(Id(22), request, 2))
 				.is_none()
 		);
-		manager.pending.as_mut().unwrap().failed_candidate = false;
+		manager.pending.as_mut().unwrap().candidate_failure = None;
 		manager.pending.as_mut().unwrap().started = Instant::now() - Duration::from_secs(31);
 		assert!(
 			manager
@@ -3401,7 +3428,7 @@ mod tests {
 		pending.session = Some(Secret::new("synthetic-session".into()).unwrap());
 		pending.server = Some((
 			Secret::new("synthetic-token".into()).unwrap(),
-			"synthetic.discord.media".into(),
+			Some("synthetic.discord.media".into()),
 		));
 		pending.negotiation_revision = Some(2);
 		let (capture, _captured) = mpsc::sync_channel(8);
@@ -3511,6 +3538,97 @@ mod tests {
 	}
 
 	#[test]
+	fn empty_voice_server_endpoint_waits_and_preserves_the_token() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		state.start_call(Id(22), false).unwrap();
+		let request = state.voice.active.as_ref().unwrap().request;
+		let mut manager = Voice::default();
+		manager.begin(&state, false).unwrap();
+		let pending = manager.pending.as_mut().unwrap();
+		pending.session = Some(Secret::new("synthetic-session".into()).unwrap());
+		let started = pending.started;
+		let server = |token: Option<&str>, endpoint: Option<&str>, revision| {
+			Event::Voice(voice::Event::Server {
+				channel: Id(22),
+				request,
+				token: token.map(|value| Secret::new(value.into()).unwrap()),
+				endpoint: endpoint.map(str::to_owned),
+				negotiation_revision: Some(revision),
+			})
+		};
+		assert!(
+			manager
+				.observe(
+					&state,
+					&mut server(Some("synthetic-old-token"), Some("old.discord.media"), 1),
+				)
+				.is_none()
+		);
+		assert!(
+			manager
+				.pending
+				.as_ref()
+				.unwrap()
+				.confirm_transport(1)
+				.is_some()
+		);
+		assert!(
+			manager
+				.observe(&state, &mut server(Some("synthetic-new-token"), None, 2))
+				.is_none()
+		);
+		assert!(
+			manager
+				.observe(&state, &mut server(None, Some(" \t "), 2))
+				.is_none()
+		);
+		let pending = manager.pending.as_ref().unwrap();
+		assert!(pending.assigned_server().is_none());
+		assert!(pending.confirm_transport(1).is_none() && pending.confirm_transport(2).is_none());
+
+		let endpoint = "rtc.discord.media:443/route";
+		assert!(
+			manager
+				.observe(&state, &mut server(None, Some(endpoint), 3))
+				.is_none()
+		);
+		let pending = manager.pending.as_ref().unwrap();
+		let (token, address) = pending.assigned_server().unwrap();
+		assert_eq!(token.expose(), "synthetic-new-token");
+		assert_eq!(address, endpoint);
+		assert_eq!(pending.started, started);
+		assert!(pending.confirm_transport(3).is_some());
+	}
+
+	#[test]
+	fn join_deadline_reports_the_failed_candidate_instead_of_a_missing_reply() {
+		let runtime = Runtime::new().unwrap();
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		state.gateway_connected = true;
+		state.start_call(Id(22), false).unwrap();
+		let request = state.voice.active.as_ref().unwrap().request;
+		let mut manager = Voice::default();
+		manager.begin(&state, false).unwrap();
+		let pending = manager.pending.as_mut().unwrap();
+		let reason = "Synthetic voice candidate rejected";
+		pending.candidate_failure = Some(reason);
+		pending.started = Instant::now() - Duration::from_secs(31);
+		let mut ui = ui::MessagingUi::default();
+		let ctx = egui::Context::default();
+		assert!(matches!(
+			manager.poll(&runtime, &mut state, &mut ui, &ctx),
+			Some(Command::Voice(voice::Command::AbandonSession {
+				channel: Id(22), request: attempt,
+			})) if attempt == request
+		));
+		let call = state.voice.active.as_ref().unwrap();
+		assert_eq!(call.phase, Phase::Failed);
+		assert_eq!(call.error, Some(reason));
+	}
+
+	#[test]
 	fn takeover_join_reconciles_both_credential_orders_and_rejects_stale_transport_readiness() {
 		for server_first in [false, true] {
 			let mut state = test_support::demo_state();
@@ -3558,15 +3676,29 @@ mod tests {
 				assert!(manager.observe(&state, &mut server()).is_none());
 			}
 			// An attempted but unconfirmed old candidate failed; duplicates must not retry it.
-			manager.pending.as_mut().unwrap().failed_candidate = true;
+			manager.pending.as_mut().unwrap().candidate_failure = Some("Synthetic failure");
 			assert!(
 				manager
 					.observe(&state, &mut session("existing-client", 1))
 					.is_none()
 			);
-			assert!(manager.pending.as_ref().unwrap().failed_candidate);
+			assert!(
+				manager
+					.pending
+					.as_ref()
+					.unwrap()
+					.candidate_failure
+					.is_some()
+			);
 			assert!(manager.observe(&state, &mut server()).is_none());
-			assert!(manager.pending.as_ref().unwrap().failed_candidate);
+			assert!(
+				manager
+					.pending
+					.as_ref()
+					.unwrap()
+					.candidate_failure
+					.is_some()
+			);
 			assert!(manager.pending.as_ref().unwrap().changed(
 				match &session("local-candidate", 2) {
 					Event::Voice(event) => event,
@@ -3579,7 +3711,7 @@ mod tests {
 					.is_none()
 			);
 			let pending = manager.pending.as_ref().unwrap();
-			assert!(!pending.failed_candidate);
+			assert!(pending.candidate_failure.is_none());
 			assert_eq!(pending.started, started); // Candidate replacement does not extend the 30s attempt.
 			assert_eq!(
 				pending.session.as_ref().unwrap().expose(),

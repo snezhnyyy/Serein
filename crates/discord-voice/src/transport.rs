@@ -61,9 +61,7 @@ fn endpoint(raw: &str) -> Result<String, &'static str> {
 	let raw = raw.trim();
 	if raw.is_empty()
 		|| raw.len() > 256
-		|| raw
-			.bytes()
-			.any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+		|| raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
 		|| raw.contains('@')
 		|| raw.contains('?')
 		|| raw.contains('#')
@@ -341,23 +339,21 @@ fn discovery_probe(ssrc: u32) -> [u8; 74] {
 	probe
 }
 
-fn discovery(packet: &[u8], ssrc: u32) -> Result<(IpAddr, u16), &'static str> {
-	if packet.len() != 74 || packet[..4] != [0, 2, 0, 70] || packet[4..8] != ssrc.to_be_bytes() {
-		return Err("Invalid voice UDP discovery reply");
+fn discovery(packet: &[u8], ssrc: u32, now: Instant, deadline: Instant) -> Option<(IpAddr, u16)> {
+	if now >= deadline
+		|| packet.len() != 74
+		|| packet[..4] != [0, 2, 0, 70]
+		|| packet[4..8] != ssrc.to_be_bytes()
+	{
+		return None;
 	}
-	let end = packet[8..72]
-		.iter()
-		.position(|b| *b == 0)
-		.ok_or("Invalid voice discovery address")?;
+	let end = packet[8..72].iter().position(|b| *b == 0)?;
 	let address = std::str::from_utf8(&packet[8..8 + end])
-		.map_err(|_| "Invalid voice discovery address")?
+		.ok()?
 		.parse()
-		.map_err(|_| "Invalid voice discovery address")?;
+		.ok()?;
 	let port = u16::from_be_bytes([packet[72], packet[73]]);
-	if port == 0 {
-		return Err("Invalid voice discovery port");
-	}
-	Ok((address, port))
+	(port != 0).then_some((address, port))
 }
 
 /// Drop the control sender or abort this future to stop the socket, UDP, codecs and ephemeral keys.
@@ -785,7 +781,7 @@ async fn run_inner(
 					   let length=match result {Ok(length)=>length,Err(error) if transient_receive(&error)=>continue,Err(_)=>return Err("Voice UDP receive failed")};
 					   if length>MAX_PACKET {continue;}
 					   if discovering {
-						   let (address,port)=discovery(&packet[..length],ssrc)?;
+						   let Some((address,port))=discovery(&packet[..length],ssrc,Instant::now(),discovery_deadline) else {continue;};
 						   json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":if video_capable{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}),json!({"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":camera.is_some(),"decode":decoder.is_some()})]}else{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})]}}})).await?;
 						   discovering=false;continue;
 					   }
@@ -1810,9 +1806,9 @@ async fn run_stream_inner(
 			},
 			result=async {match &udp {Some(socket)=>socket.recv(&mut packet).await,_=>std::future::pending().await}}=>{
 				let length=match result {Ok(length)=>length,Err(error) if transient_receive(&error)=>continue,Err(_)=>return Err("Stream UDP receive failed")};
-				let received_at=Instant::now().into_std();
+				let received_at=Instant::now();
 				if discovering {
-					let (address,port)=discovery(&packet[..length],audio_ssrc)?;
+					let Some((address,port))=discovery(&packet[..length],audio_ssrc,received_at,discovery_deadline) else {continue;};
 					json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some(),hevc,av1)}})).await?;
 					discovering=false;
 					continue;
@@ -1840,7 +1836,7 @@ async fn run_stream_inner(
 				if !dave.ready {if rtp.payload_type!=120 {metrics.video(Video::NotReady,1);}continue;}
 				if video.is_none() && announced && !dave.transitioning() {
 					if let Some(sequence)=rtp.transport_sequence {
-						transport_feedback.receive(sequence,received_at);
+						transport_feedback.receive(sequence,received_at.into_std());
 						metrics.video(Video::TwccReceived,1);
 					}
 					if rtp.payload_type==96 {
@@ -2854,7 +2850,7 @@ mod tests {
 		}
 	}
 	#[test]
-	fn validated_endpoints_discovery_and_real_opus() {
+	fn validated_endpoints_and_real_opus() {
 		assert!(endpoint("voice-1.discord.media:443").is_ok());
 		assert_eq!(
 			endpoint("wss://voice-1.discord.media:443/").as_deref(),
@@ -2881,6 +2877,7 @@ mod tests {
 			"ws://voice.discord.media/voice",
 			"https://voice.discord.media/voice",
 			"voice.dis\ncord.media/voice",
+			"voice.discord.media/voice\u{a0}route",
 			"voice.discord.media\\voice",
 			"token@voice.discord.media",
 			"voice.discord.media?token=x",
@@ -2891,13 +2888,6 @@ mod tests {
 		assert!(endpoint(&format!("voice.discord.media/{}", "a".repeat(256))).is_err());
 		assert!(!public_ip("127.0.0.1".parse().unwrap()));
 		assert!(!public_ip("192.168.1.1".parse().unwrap()));
-		let mut reply = [0; 74];
-		reply[..4].copy_from_slice(&[0, 2, 0, 70]);
-		reply[4..8].copy_from_slice(&42u32.to_be_bytes());
-		reply[8..17].copy_from_slice(b"127.0.0.1");
-		reply[72..].copy_from_slice(&1234u16.to_be_bytes());
-		assert_eq!(discovery(&reply, 42).unwrap().1, 1234);
-		assert!(discovery(&reply, 43).is_err());
 		let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Voip).unwrap();
 		let mut decoder = Decoder::new(48_000, Channels::Mono).unwrap();
 		let input = std::array::from_fn::<_, 1920, _>(|i| ((i / 2) as f32 * 0.06).sin() * 0.2);
@@ -2919,6 +2909,22 @@ mod tests {
 				&json!({"sdp":"a=rtpmap:101 H264/90000\\r\\n"})
 			));
 		}
+	}
+	#[test]
+	fn udp_discovery_ignores_strays_and_rejects_replies_at_the_original_deadline() {
+		let mut reply = discovery_probe(42);
+		reply[1] = 2;
+		reply[8..15].copy_from_slice(b"8.8.8.8");
+		reply[72..].copy_from_slice(&1234u16.to_be_bytes());
+		let deadline = Instant::now() + Duration::from_secs(8);
+		let before = deadline - Duration::from_millis(1);
+		assert!(discovery(&reply, 43, before, deadline).is_none());
+		assert!(discovery(&reply[..73], 42, before, deadline).is_none());
+		assert_eq!(
+			discovery(&reply, 42, before, deadline),
+			Some(("8.8.8.8".parse().unwrap(), 1234))
+		);
+		assert!(discovery(&reply, 42, deadline, deadline).is_none());
 	}
 	#[tokio::test]
 	async fn local_voice_websocket_udp_dave_and_opus_exchange() {
@@ -3006,6 +3012,12 @@ mod tests {
 			assert_eq!(n, 74);
 			if guild && terminal_code == 4014 {
 				let first_probe: [u8; 74] = probe[..n].try_into().unwrap();
+				let mut stray = first_probe;
+				stray[1] = 2;
+				stray[4..8].copy_from_slice(&43u32.to_be_bytes());
+				stray[8..17].copy_from_slice(b"127.0.0.1");
+				stray[72..].copy_from_slice(&client.port().to_be_bytes());
+				udp.send_to(&stray, client).await.unwrap();
 				let (retry_len, retry_client) = udp.recv_from(&mut probe).await.unwrap();
 				assert_eq!(retry_client, client);
 				assert_eq!(&probe[..retry_len], &first_probe);

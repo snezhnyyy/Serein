@@ -2431,7 +2431,7 @@ pub struct VoiceServerDto {
 	pub guild_id: Option<Id>,
 	#[serde(default)]
 	pub channel_id: Option<Id>,
-	pub token: String,
+	pub token: Option<String>,
 	pub endpoint: Option<String>,
 }
 

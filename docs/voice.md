@@ -150,9 +150,12 @@ One-to-one DM calls accept only their expected peer. Group DM and server calls s
 Gateway-provided voice endpoints are bounded to 256 bytes after trimming. The transport accepts
 bare authorities, `wss://` URLs and scheme-relative authorities, preserving any WebSocket path
 before adding protocol version 8. The parsed host must remain a subdomain of `discord.media`;
-insecure schemes, user information, supplied queries/fragments, backslashes and embedded ASCII
-whitespace/control characters are rejected. This is parser compatibility, not evidence that a
-particular allocation or live call succeeded.
+insecure schemes, user information, supplied queries/fragments, backslashes and embedded
+whitespace/control characters are rejected. Unofficial gateway behavior: an empty endpoint can
+precede server allocation. The client retains its token and waits for the endpoint. Nonmatching or
+malformed UDP discovery datagrams are ignored within the original eight-second deadline. The
+desktop reports a failed transport candidate immediately while allowing replacement credentials
+until the join deadline. These behaviors have synthetic coverage; live compatibility is unverified.
 
 ## Group DM calls
 
