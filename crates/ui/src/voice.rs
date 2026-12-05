@@ -5478,7 +5478,7 @@ fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32
 }
 
 /// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
-fn live_badge(ui: &mut egui::Ui) {
+pub(super) fn live_badge(ui: &mut egui::Ui) {
 	let text = crate::i18n::translate("voice-live-badge-live");
 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));
 	let galley = ui

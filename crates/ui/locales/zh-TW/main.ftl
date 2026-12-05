@@ -180,6 +180,8 @@ friends-blocked = 已封鎖
 friends-presence-unavailable = 無法取得在線狀態
 friends-message = 訊息
 friends-no-open-dm = 與這位朋友尚無開啟的私訊
+friends-active-now = 活躍好友
+friends-active-now-empty = 目前沒有可顯示的好友動態。
 friends-more = 更多
 
 # Semantic application strings. Keys stay stable when English copy changes.

@@ -176,6 +176,8 @@ friends-blocked = Zablokowany
 friends-presence-unavailable = Status niedostępny
 friends-message = Napisz wiadomość
 friends-no-open-dm = Nie masz otwartej rozmowy prywatnej z tym znajomym.
+friends-active-now = Aktywni znajomi
+friends-active-now-empty = Obecnie nie widać żadnej aktywności znajomych.
 friends-more = Więcej
 
 # Semantic application strings. Keys stay stable when English copy changes.

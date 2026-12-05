@@ -180,6 +180,8 @@ friends-blocked = Engellendi
 friends-presence-unavailable = İletişim durumu mevcut değil
 friends-message = Mesaj
 friends-no-open-dm = Bu arkadaşla açık doğrudan mesaj yok
+friends-active-now = Aktif arkadaşlar
+friends-active-now-empty = Şu anda görünür arkadaş etkinliği yok.
 friends-more = Daha
 
 # Semantic application strings. Keys stay stable when English copy changes.

@@ -1,4 +1,6 @@
 //! Friends overview using the retained relationship/presence state and existing user actions.
+mod active_now;
+
 use crate::{
 	MessagingUi, design,
 	icons::{self, Icon},
@@ -502,10 +504,29 @@ impl MessagingUi {
 			self.friend_requests_page(ui, state, commands);
 			return;
 		}
+		if matches!(self.friends.tab, Tab::Online | Tab::All) && ui.available_width() >= 780.0 {
+			let width = (ui.available_width() * 0.30).clamp(260.0, 344.0);
+			egui::Panel::right("friends-active-now")
+				.exact_size(width)
+				.resizable(false)
+				.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)))
+				.show(ui, |ui| self.active_now(ui, state));
+		}
+		self.friends_list(ui, state, commands);
+	}
+
+	fn friends_list(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &mut State,
+		commands: &mut Vec<Command>,
+	) {
+		let language = self.language;
+		let colors = design::palette(ui);
 		let voice_users = profiles::voice_users(state);
 		let mut selected = None;
 		egui::Frame::new()
-			.inner_margin(egui::Margin::symmetric(24, 16))
+			.inner_margin(egui::Margin::symmetric(20, 12))
 			.show(ui, |ui| {
 				let search = search(
 					ui,
@@ -519,7 +540,7 @@ impl MessagingUi {
 				}
 				#[cfg(not(feature = "demo"))]
 				let _ = search;
-				ui.add_space(20.0);
+				ui.add_space(14.0);
 				self.friends.sync_list(state);
 				section_label(
 					ui,
@@ -733,25 +754,17 @@ impl MessagingUi {
 										true,
 									);
 									if let Some(activity) = activities.first() {
-										icons::inline(
-											ui,
-											if activity.kind == 2 {
-												Icon::Spotify
-											} else {
-												Icon::GameController
-											},
-											14.0,
-											colors.positive,
-										);
-									}
-									ui.add(
-										egui::Label::new(
-											RichText::new(&subtitle).size(13.0).color(colors.muted),
+										profiles::activity_line(ui, activity, 13.0);
+									} else {
+										ui.add(
+											egui::Label::new(
+												RichText::new(&subtitle).size(13.0).color(colors.muted),
+											)
+											.truncate()
+											.selectable(false),
 										)
-										.truncate()
-										.selectable(false),
-									)
-									.on_hover_text(&subtitle);
+										.on_hover_text(&subtitle);
+									}
 								});
 								let mut actions = ui.new_child(
 									egui::UiBuilder::new()

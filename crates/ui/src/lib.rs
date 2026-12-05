@@ -1886,40 +1886,11 @@ impl MessagingUi {
 				} else {
 					12.0
 				};
-				// The right side lays out before the title so the title takes only the space
-				// left between both sides. The update badge measures its own galley; the build
-				// and offline pills keep conservative bounds wider than they ever draw, so a
-				// badge that would crowd the title is left out.
-				let update_badge = (self.updates.available || self.updates.ready).then(|| {
-					let (label, icon) = if self.updates.ready {
-						(
-							"updates-shows-update-banner-restart-to-update",
-							icons::Icon::Reload,
-						)
-					} else if self.updates.busy {
-						(
-							"updates-shows-update-banner-updating",
-							icons::Icon::Download,
-						)
-					} else {
-						(
-							"updates-shows-update-banner-update-available",
-							icons::Icon::Download,
-						)
-					};
-					let label = crate::i18n::translate(label);
-					let font = egui::FontId::new(12.0, design::medium_family(ui.ctx()));
-					let galley = ui.painter().layout_no_wrap(label, font, colors.accent);
-					(icon, galley)
-				});
-				let badge_room = update_badge.as_ref().map_or(
-					if self.build.channel != design::Channel::Stable {
-						BUILD_BADGE_ROOM
-					} else {
-						0.0
-					},
-					|(_, galley)| galley.size().x + 13.0 + 5.0 + 12.0,
-				);
+				let badge_room = if self.build.channel != design::Channel::Stable {
+					BUILD_BADGE_ROOM
+				} else {
+					0.0
+				};
 				let right_start = ui
 					.scope_builder(
 						egui::UiBuilder::new()
@@ -1933,59 +1904,10 @@ impl MessagingUi {
 								design::window_controls(ui);
 							}
 							ui.spacing_mut().item_spacing.x = 10.0;
-							if ui.available_width() >= badge_room
-								&& let Some((icon, galley)) = &update_badge
-							{
-								let icon_size = 13.0;
-								let gap = 5.0;
-								let pad = egui::vec2(6.0, 2.0);
-								let size = egui::vec2(
-									galley.size().x + icon_size + gap + pad.x * 2.0,
-									galley.size().y.max(icon_size) + pad.y * 2.0,
-								);
-								let (rect, response) =
-									ui.allocate_exact_size(size, egui::Sense::click());
-								ui.painter().rect_filled(
-									rect,
-									255,
-									colors.accent.gamma_multiply(if response.hovered() {
-										0.24
-									} else {
-										0.16
-									}),
-								);
-								let icon_rect = egui::Rect::from_center_size(
-									egui::pos2(
-										rect.left() + pad.x + icon_size / 2.0,
-										rect.center().y,
-									),
-									egui::Vec2::splat(icon_size),
-								);
-								icons::paint(ui.painter(), *icon, icon_rect, colors.accent);
-								ui.painter().galley(
-									egui::pos2(
-										icon_rect.right() + gap,
-										rect.center().y - galley.size().y / 2.0,
-									),
-									galley.clone(),
-									colors.accent,
-								);
-								if response
-									.on_hover_text(crate::i18n::translate_if_key(
-										&self.updates.status,
-									))
-									.clicked()
-								{
-									self.open_update_settings();
-								}
-							} else if ui.available_width() >= badge_room {
+							if ui.available_width() >= badge_room {
 								design::build_badge(ui, self.build);
 							}
-							if state.demo
-								&& !self.updates.available
-								&& !self.updates.ready
-								&& ui.available_width() >= OFFLINE_BADGE_ROOM
-							{
+							if state.demo && ui.available_width() >= OFFLINE_BADGE_ROOM {
 								egui::Frame::new()
 									.stroke(egui::Stroke::new(1.0, colors.border))
 									.corner_radius(10)
@@ -2558,18 +2480,9 @@ impl MessagingUi {
 													in_voice,
 													subtitle.is_some(),
 												);
-												if let Some(subtitle) = subtitle {
-													if activities
-														.first()
-														.is_some_and(profiles::is_spotify)
-													{
-														icons::inline(
-															ui,
-															icons::Icon::Spotify,
-															12.0,
-															colors.positive,
-														);
-													}
+												if let Some(activity) = activities.first() {
+													profiles::activity_line(ui, activity, 12.0);
+												} else if let Some(subtitle) = subtitle {
 													ui.add(
 														egui::Label::new(
 															RichText::new(subtitle)
@@ -2760,77 +2673,65 @@ impl MessagingUi {
 			.show(ui, |ui| {
 				let ctx = ui.ctx().clone();
 				if self.guild.is_none() {
-					// Search and Friends share one row at the control height; Friends is the square beside it.
-					ui.horizontal(|ui| {
-						ui.spacing_mut().item_spacing.x = 6.0;
-						let side = ui.spacing().interact_size.y.max(30.0);
-						let find = ui
-							.add_enabled_ui(
-								!self.ime_active
-									&& !ctx
-										.input(|input| input.events.iter().any(ime_updates_text)),
-								|ui| {
-									// The label centres itself, so without vertical padding the
-									// button is exactly `side` tall, like the Friends square.
-									ui.spacing_mut().button_padding.y = 0.0;
-									ui.add_sized(
-										[(ui.available_width() - side - 6.0).max(60.0), side],
-										egui::Button::new(language.text("find-conversation"))
-											.truncate(),
-									)
-								},
-							)
-							.inner
-							.on_hover_text(language.text("find-conversation-tooltip"));
-						find.widget_info(|| {
-							egui::WidgetInfo::labeled(
-								egui::Role::Button,
-								ui.is_enabled(),
-								language.text("find-conversation"),
-							)
-						});
-						if find.clicked() {
-							self.switcher.open(&ctx);
-						}
-						let friends = state.selected.is_none();
-						let (rect, response) =
-							ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-						let hovered = response.hovered() || response.has_focus();
-						if friends || hovered {
-							ui.painter().rect_filled(
-								rect,
-								ui.visuals().widgets.inactive.corner_radius,
-								if friends {
-									colors.selected
-								} else {
-									colors.hover
-								},
-							);
-						}
-						icons::paint(
-							ui.painter(),
-							icons::Icon::People,
-							rect.shrink(side * (7.0 / 30.0)),
-							if friends || hovered {
-								colors.text_strong
-							} else {
-								colors.muted
+					let find = ui
+						.add_enabled_ui(
+							!self.ime_active
+								&& !ctx.input(|input| input.events.iter().any(ime_updates_text)),
+							|ui| {
+								ui.add_sized(
+									[ui.available_width(), 30.0],
+									egui::Button::new(language.text("find-conversation")).truncate(),
+								)
 							},
+						)
+						.inner
+						.on_hover_text(language.text("find-conversation-tooltip"));
+					if find.clicked() {
+						self.switcher.open(&ctx);
+					}
+					ui.add_space(4.0);
+					let friends = state.selected.is_none();
+					let title = language.text("friends");
+					let (rect, response) = ui.allocate_exact_size(
+						egui::vec2(ui.available_width(), 34.0),
+						egui::Sense::click(),
+					);
+					let hovered = response.hovered() || response.has_focus();
+					if friends || hovered {
+						ui.painter().rect_filled(
+							rect,
+							8,
+							if friends { colors.selected } else { colors.hover },
 						);
-						response.widget_info(|| {
-							egui::WidgetInfo::selected(
-								egui::Role::Button,
-								true,
-								friends,
-								language.text("friends"),
-							)
-						});
-						if response.on_hover_text(language.text("friends")).clicked() {
-							state.open_home();
-							self.guild = None;
-							self.search.open = false;
-						}
+					}
+					let ink = if friends || hovered { colors.text_strong } else { colors.muted };
+					let icon = egui::Rect::from_center_size(
+						rect.left_center() + egui::vec2(19.0, 0.0),
+						egui::Vec2::splat(18.0),
+					);
+					icons::paint(ui.painter(), icons::Icon::People, icon, ink);
+					let mut text = ui.new_child(
+						egui::UiBuilder::new()
+							.max_rect(egui::Rect::from_min_max(
+								rect.left_top() + egui::vec2(36.0, 0.0),
+								rect.right_bottom() - egui::vec2(8.0, 0.0),
+							))
+							.layout(egui::Layout::left_to_right(egui::Align::Center)),
+					);
+					let title_text = design::medium(&text, title.as_str(), 14.0).color(ink);
+					text.add(
+						egui::Label::new(title_text)
+							.truncate()
+							.selectable(false),
+					);
+					response.widget_info(|| {
+						egui::WidgetInfo::selected(egui::Role::Button, true, friends, title.as_str())
 					});
+					if response.clicked() {
+						state.open_home();
+						self.guild = None;
+						self.search.open = false;
+					}
 					ui.add_space(8.0);
 				}
 				if let Some(guild) = self.guild
@@ -5974,7 +5875,14 @@ impl MessagingUi {
 			.and_then(|id| state.guild(id))
 			.map_or_else(|| language.text("direct-messages"), |g| g.name.clone());
 		if self.shows_title_bar() {
-			self.title_bar(ui, state, &mut commands, &title);
+			let friends_title = (state.selected.is_none() && self.guild.is_none())
+				.then(|| language.text("friends"));
+			self.title_bar(
+				ui,
+				state,
+				&mut commands,
+				friends_title.as_deref().unwrap_or(&title),
+			);
 		}
 		// A plugin's declarative interface stands in for the navigation, conversation and member
 		// panes; the dialogs above and the overlays after the panes still run.

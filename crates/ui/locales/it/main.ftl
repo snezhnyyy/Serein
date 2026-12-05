@@ -180,6 +180,8 @@ friends-blocked = Bloccato
 friends-presence-unavailable = Presenza non disponibile
 friends-message = Messaggio
 friends-no-open-dm = Nessun messaggio diretto aperto con questo amico
+friends-active-now = Amici attivi
+friends-active-now-empty = Al momento non è visibile alcuna attività dei tuoi amici.
 friends-more = Di più
 
 # Semantic application strings. Keys stay stable when English copy changes.

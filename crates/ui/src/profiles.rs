@@ -2,7 +2,7 @@
 //! service profile and already retained presence.
 use crate::{
 	avatars::Avatars,
-	design,
+	design::{self, LazyHover},
 	icons::{self, Icon},
 	markdown::FormatCache,
 };
@@ -407,8 +407,8 @@ pub(crate) fn activity_card(
 							avatars.show_icon(ui, Some(badge.key()), 24.0, demo, "Activity badge");
 						});
 					}
-				} else if spotify {
-					icons::inline(ui, Icon::Spotify, 64.0, design::palette(ui).positive);
+				} else {
+					icons::inline(ui, activity_icon(activity), 48.0, muted);
 				}
 				ui.vertical(|ui| {
 					ui.set_width(ui.available_width());
@@ -434,10 +434,10 @@ pub(crate) fn activity_card(
 						)
 						.on_hover_text(text);
 					}
-					let now = std::time::SystemTime::now()
-						.duration_since(std::time::UNIX_EPOCH)
-						.unwrap_or_default()
-						.as_millis() as u64;
+					let now = activity_now();
+					if activity.started_at.is_some() || activity.ends_at.is_some() {
+						ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+					}
 					let playback = activity
 						.started_at
 						.zip(activity.ends_at)
@@ -477,16 +477,7 @@ pub(crate) fn activity_card(
 						let color = design::palette(ui).positive;
 						ui.horizontal(|ui| {
 							ui.spacing_mut().item_spacing.x = 4.0;
-							icons::inline(
-								ui,
-								if spotify {
-									Icon::Spotify
-								} else {
-									Icon::GameController
-								},
-								14.0,
-								color,
-							);
+							icons::inline(ui, activity_icon(activity), 14.0, color);
 							ui.label(RichText::new(elapsed).monospace().size(12.0).color(color));
 						});
 					}
@@ -784,11 +775,7 @@ fn activity_row(
 		let mut ui = ui.new_child(UiBuilder::new().max_rect(icon));
 		avatars.show_icon(&mut ui, Some(image.key()), 24.0, demo, &activity.name);
 	} else {
-		let glyph = if is_spotify(activity) {
-			Icon::Spotify
-		} else {
-			Icon::GameController
-		};
+		let glyph = activity_icon(activity);
 		icons::paint(ui.painter(), glyph, icon.shrink(2.0), muted);
 	}
 	let chevron = Rect::from_center_size(
@@ -1695,6 +1682,59 @@ fn activity_verb(activity: &model::RichActivity) -> String {
 
 fn activity_summary(activity: &model::RichActivity) -> String {
 	format!("{} {}", activity_verb(activity), activity.name)
+}
+
+pub(crate) fn activity_icon(activity: &model::RichActivity) -> Icon {
+	match activity.kind {
+		1 => Icon::ScreenShare,
+		2 if is_spotify(activity) => Icon::Spotify,
+		2 => Icon::Headphones,
+		3 => Icon::Video,
+		_ => Icon::GameController,
+	}
+}
+
+fn activity_now() -> u64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_millis() as u64
+}
+
+/// Keep the list row height fixed. Full details remain available when the line truncates.
+pub(crate) fn activity_line(ui: &mut egui::Ui, activity: &model::RichActivity, size: f32) {
+	let colors = design::palette(ui);
+	icons::inline(ui, activity_icon(activity), size, colors.positive);
+	let summary = activity_summary(activity);
+	let detail = activity.details.as_deref().or(activity.state.as_deref());
+	let elapsed = activity
+		.started_at
+		.and_then(|start| activity_elapsed(start, activity_now()));
+	let line = match (&elapsed, detail) {
+		(Some(elapsed), Some(detail)) => format!("{summary} · {elapsed} · {detail}"),
+		(Some(elapsed), None) => format!("{summary} · {elapsed}"),
+		(None, Some(detail)) => format!("{summary} · {detail}"),
+		(None, None) => summary.clone(),
+	};
+	ui.add(
+		egui::Label::new(RichText::new(line).size(size).color(colors.muted))
+			.truncate()
+			.selectable(false),
+	)
+	.on_hover_text_with(|| {
+		let mut full = summary;
+		for text in [activity.details.as_deref(), activity.state.as_deref(), elapsed.as_deref()]
+			.into_iter()
+			.flatten()
+		{
+			full.push('\n');
+			full.push_str(text);
+		}
+		full
+	});
+	if elapsed.is_some() {
+		ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+	}
 }
 
 pub(crate) fn subtitle(custom: Option<&str>, activities: &[model::RichActivity]) -> Option<String> {

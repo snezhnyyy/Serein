@@ -180,6 +180,8 @@ friends-blocked = 차단됨
 friends-presence-unavailable = 접속 상태를 확인할 수 없음
 friends-message = 메시지
 friends-no-open-dm = 이 친구와 열린 다이렉트 메시지가 없습니다
+friends-active-now = 활동 중인 친구
+friends-active-now-empty = 현재 표시할 친구 활동이 없어요.
 friends-more = 더 보기
 
 # Semantic application strings. Keys stay stable when English copy changes.

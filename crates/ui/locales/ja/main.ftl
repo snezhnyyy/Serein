@@ -176,6 +176,8 @@ friends-blocked = ブロック中
 friends-presence-unavailable = プレゼンスが利用できません
 friends-message = メッセージ
 friends-no-open-dm = このフレンドとのDMは開かれていません
+friends-active-now = アクティブなフレンド
+friends-active-now-empty = 現在表示できるフレンドのアクティビティはありません。
 friends-more = その他
 
 # Semantic application strings. Keys stay stable when English copy changes.

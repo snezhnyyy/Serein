@@ -180,6 +180,8 @@ friends-blocked = Zablokován
 friends-presence-unavailable = Stav není dostupný
 friends-message = Zpráva
 friends-no-open-dm = S tímto přítelem není otevřena přímá zpráva
+friends-active-now = Aktivní přátelé
+friends-active-now-empty = Teď není vidět žádná aktivita přátel.
 friends-more = Další
 
 # Semantic application strings. Keys stay stable when English copy changes.

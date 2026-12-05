@@ -180,6 +180,8 @@ friends-blocked = Bị chặn
 friends-presence-unavailable = Hiện diện không có sẵn
 friends-message = Tin nhắn
 friends-no-open-dm = Không có tin nhắn trực tiếp mở với người bạn này
+friends-active-now = Bạn bè đang hoạt động
+friends-active-now-empty = Hiện không có hoạt động nào của bạn bè được hiển thị.
 friends-more = Thêm
 
 # Semantic application strings. Keys stay stable when English copy changes.
