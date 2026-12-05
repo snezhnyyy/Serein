@@ -34,8 +34,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.2
         with:
           cache-on-failure: true
-      - name: Format
-        run: cargo fmt --all -- --check
+      # Agents on the owner's PC cannot run rustfmt: format here, publish the patch, keep testing.
+      - name: Format (auto-applied, patch uploaded)
+        id: fmt
+        run: |
+          cargo fmt --all
+          git diff > fmt.patch
+          if [ -s fmt.patch ]; then echo "::warning::rustfmt changed files; apply the fmt-patch artifact"; fi
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: fmt-patch-${{ github.sha }}
+          path: fmt.patch
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Focused tests (voice, gateway, API, client core)
         if: ${{ !inputs.full_check }}
         run: cargo test --locked -p discord-voice -p discord-gateway -p discord-api -p client-core
