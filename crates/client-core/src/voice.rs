@@ -15,7 +15,7 @@ pub const CHANNEL_FULL: &str = "This voice channel is full";
 pub const MAX_DM_CALLS: usize = 64;
 pub const MAX_DM_CALL_BYTES: usize = MAX_DM_CALLS * size_of::<Id>();
 pub const MAX_ROSTER: usize = 4096;
-pub const MAX_ROSTER_BYTES: usize = 1024 * 1024;
+pub const MAX_ROSTER_BYTES: usize = 2 * 1024 * 1024;
 use std::fmt;
 use zeroize::Zeroizing;
 
