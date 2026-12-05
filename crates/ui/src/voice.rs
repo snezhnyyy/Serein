@@ -4805,6 +4805,27 @@ fn cover_image(
 	);
 }
 
+fn tile_live_badge(ui: &egui::Ui, tile: egui::Rect) {
+	let compact = tile.height() < 132.0;
+	let (font, margin, height) = if compact { (9.0, 5.0, 15.0) } else { (11.0, 8.0, 20.0) };
+	let text = ui.painter().layout_no_wrap(
+		crate::i18n::translate("voice-live-badge-live"),
+		egui::FontId::new(font, design::medium_family(ui.ctx())),
+		egui::Color32::WHITE,
+	);
+	let width = text.size().x + 10.0;
+	if tile.width() < width + 2.0 * margin || tile.height() < height + 2.0 * margin {
+		return;
+	}
+	let badge = egui::Rect::from_min_size(
+		tile.left_top() + egui::Vec2::splat(margin),
+		egui::vec2(width, height),
+	);
+	ui.painter().rect_filled(badge, 4, design::palette(ui).badge_fill());
+	let origin = badge.center() - text.size() * 0.5;
+	ui.painter().galley(origin, text, egui::Color32::WHITE);
+}
+
 /// Bottom-left translucent name plate, optionally with the mute glyph.
 fn name_badge(
 	ui: &mut egui::Ui,
@@ -5383,27 +5404,6 @@ fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32
 }
 
 /// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
-fn tile_live_badge(ui: &egui::Ui, tile: egui::Rect) {
-	let compact = tile.height() < 132.0;
-	let (font, margin, height) = if compact { (9.0, 5.0, 15.0) } else { (11.0, 8.0, 20.0) };
-	let text = ui.painter().layout_no_wrap(
-		crate::i18n::translate("voice-live-badge-live"),
-		egui::FontId::new(font, design::medium_family(ui.ctx())),
-		egui::Color32::WHITE,
-	);
-	let width = text.size().x + 10.0;
-	if tile.width() < width + 2.0 * margin || tile.height() < height + 2.0 * margin {
-		return;
-	}
-	let badge = egui::Rect::from_min_size(
-		tile.left_top() + egui::Vec2::splat(margin),
-		egui::vec2(width, height),
-	);
-	ui.painter().rect_filled(badge, 4, design::palette(ui).badge_fill());
-	let origin = badge.center() - text.size() * 0.5;
-	ui.painter().galley(origin, text, egui::Color32::WHITE);
-}
-
 fn live_badge(ui: &mut egui::Ui) {
 	let text = crate::i18n::translate("voice-live-badge-live");
 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));
