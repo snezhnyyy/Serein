@@ -498,13 +498,15 @@ impl Connection {
                 // A thread card's preview is a passive read; it must never wait behind sends.
                 let mut thread_preview:Option<AbortTask>=None;
                 let mut ringing:Option<AbortTask>=None;
+                let mut leave_ringing:Option<AbortTask>=None;
                 let mut recipient_ringing:Option<(client_core::voice::Command,AbortTask)>=None;
                 let mut upload:Option<AbortTask>=None;
                 let mut upload_cancel:Option<watch::Sender<bool>>=None;
                 let mut voice_request=None;
                 // One local release may wait for queue space; later joins cannot overtake it.
                 let mut pending_abandonment=None;
-                let mut pending_leave=None;
+                let mut pending_leave:Option<PendingVoiceLeave>=None;
+                let mut voice_revision=*voice_session.borrow_and_update();
                 let mut pending_state=PendingVoiceState::default();
                 let start_ringing=|channel,request,recipient,stop| {
                     let api=api.clone();let emit=emit.clone();let voice_send=voice_send.clone();let finished=finished.clone();let ring_wake=wake.clone();
@@ -542,18 +544,28 @@ impl Connection {
                                 pending_abandonment=None;
                             }
                         }
-                        permit=voice_send.reserve(), if (pending_leave.is_some() || pending_state.has_pending()) && *voice_availability.borrow() && !voice_session.has_changed().unwrap_or(true)=> {
-                            // Read availability again after waiting for space. A fresh session
-                            // must never receive controls belonging to the previous call.
-                            if voice_session.has_changed().unwrap_or(true) || !*voice_availability.borrow() {continue;}
+                        permit=async {
+                            if pending_leave.is_some_and(|leave| leave.revision!=*voice_session.borrow()) {
+                                Ok(None)
+                            } else {
+                                voice_send.reserve().await.map(Some)
+                            }
+                        }, if *voice_availability.borrow() && (pending_leave.is_some() || (pending_state.has_pending() && !voice_session.has_changed().unwrap_or(true)))=> {
+                            if !*voice_availability.borrow() {continue;}
                             let Ok(permit)=permit else {break;};
-                            if let Some((leave,ring))=pending_leave.take() {
-                                let client_core::voice::Command::Leave{channel,request}=leave else {unreachable!("queued leave")};
-                                permit.send(leave);
-                                if let Some((recipient, stop))=ring {
-                                    ringing=Some(start_ringing(channel,request,recipient,stop));
+                            if let Some(leave)=pending_leave {
+                                if let Some(control)=leave.gateway_command(*voice_session.borrow()) {
+                                    let Some(permit)=permit else {continue;};
+                                    permit.send(control);
                                 }
-                            } else if let Some(control)=pending_state.take(voice_request,*takeover_receive.borrow()) {
+                                pending_leave=None;
+                                if leave.stop_ringing {
+                                    // This HTTP cleanup survives a Gateway reset.
+                                    leave_ringing=Some(start_ringing(leave.channel,leave.request,None,true));
+                                }
+                            } else if !voice_session.has_changed().unwrap_or(true)
+                                && let Some(permit)=permit
+                                && let Some(control)=pending_state.take(voice_request,*takeover_receive.borrow()) {
                                 permit.send(control);
                             }
                         }
@@ -610,9 +622,8 @@ impl Connection {
                             // RESUME keeps ownership of the voice request. Only a new session
                             // invalidates it, even if the availability watch skipped a blip.
                             if voice_session.has_changed().unwrap_or(false) {
-                                voice_session.borrow_and_update();
+                                voice_revision=*voice_session.borrow_and_update();
                                 voice_request=None;
-                                pending_leave=None;
                                 pending_state=PendingVoiceState::default();
                                 pending_abandonment=None;
                                 drop(ringing.take());
@@ -830,7 +841,8 @@ impl Connection {
                                     if let Some(error)=queue_confirmation(&voice_send,control,voice_request,*voice_availability.borrow()) {report_confirmation_failure(&confirmation_report,generation,error,voice_request,&wake);}
                                     continue;
                                 }
-                                if abandonment_blocks_join(pending_abandonment.or(pending_leave.map(|(leave,_)|leave)),control) {
+                                if abandonment_blocks_join(pending_abandonment,control) ||
+                                    matches!(control,V::Join{..}) && (pending_leave.is_some() || leave_ringing.as_ref().is_some_and(|task|!task.0.is_finished())) {
                                     emit(Event::Voice(E::Failed{channel,request,message:"Previous call is releasing locally; retry joining after it finishes"}))?;continue;
                                 }
                                 if matches!(control,V::Leave{..}) {
@@ -838,7 +850,7 @@ impl Connection {
                                         drop(ringing.take());drop(recipient_ringing.take());
                                         let dm=dm_channels.lock().map_err(|_|Failure::Protocol)?.contains_key(&channel);
                                         let ring=ring_action(control,own_id(&identity.borrow()),&mut voice_request,dm).map_err(|()|Failure::Protocol)?;
-                                        pending_leave=Some((control,ring));
+                                        pending_leave=Some(PendingVoiceLeave{channel,request,revision:voice_revision,stop_ringing:ring.is_some()});
                                         pending_state=PendingVoiceState::default();
                                         recipient_call.lock().map_err(|_|Failure::Protocol)?.active=None;
                                     }
@@ -863,6 +875,7 @@ impl Connection {
                                         emit(Event::Voice(error))?;
                                         continue;
                                     }
+                                    drop(leave_ringing.take());
                                     let private=dm_channels.lock().map_err(|_|Failure::Protocol)?.contains_key(&channel);
                                     recipient_call.lock().map_err(|_|Failure::Protocol)?.join(channel,request,private);
                                 } else {
@@ -2058,6 +2071,23 @@ fn abandonment_blocks_join(
 	pending.is_some() && matches!(control, client_core::voice::Command::Join { .. })
 }
 
+#[derive(Clone, Copy)]
+struct PendingVoiceLeave {
+	channel: model::Id,
+	request: u64,
+	revision: u64,
+	stop_ringing: bool,
+}
+
+impl PendingVoiceLeave {
+	fn gateway_command(self, revision: u64) -> Option<client_core::voice::Command> {
+		(self.revision == revision).then_some(client_core::voice::Command::Leave {
+			channel: self.channel,
+			request: self.request,
+		})
+	}
+}
+
 // Ring only after the media adapter confirms transport allocation, and only once per current call.
 fn ring_action(
 	control: client_core::voice::Command,
@@ -2169,6 +2199,35 @@ fn scope_history_failure(event: Event, channel: model::Id, request: u64) -> Even
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn a_fresh_gateway_session_skips_only_the_gateway_part_of_a_dm_leave() {
+		use super::{PendingVoiceLeave, ring_action};
+		use client_core::voice::Command as V;
+		use model::Id;
+
+		let channel = Id(4);
+		let request = 7;
+		let control = V::Leave { channel, request };
+		let mut owner = Some((channel, request, true));
+		let stop = ring_action(control, Id(1), &mut owner, true).unwrap();
+		let leave = PendingVoiceLeave {
+			channel,
+			request,
+			revision: 3,
+			stop_ringing: stop.is_some(),
+		};
+		assert!(matches!(
+			leave.gateway_command(3),
+			Some(V::Leave {
+				channel: Id(4),
+				request: 7
+			})
+		));
+		assert!(leave.gateway_command(4).is_none());
+		assert!(leave.stop_ringing);
+		assert!(owner.is_none());
+	}
+
 	#[test]
 	fn queued_voice_state_keeps_latest_values_for_the_current_call() {
 		use super::PendingVoiceState;
