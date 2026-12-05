@@ -258,8 +258,35 @@ impl State {
 			&& self.gateway_connected
 			&& self.history_window_ready()
 			&& self.selected.is_some_and(|channel| {
-				self.can_read_history(channel) && self.missed(channel) == Some(true)
+				self.can_read_history(channel)
+					&& self.missed(channel) == Some(true)
+					&& !self.pending_read_covers_latest(channel)
 			})
+	}
+	/// Avoid flashing the unread banner on return while this channel's ACK is in flight.
+	/// The service cursor remains authoritative for manual unread, failures and newer messages.
+	fn pending_read_covers_latest(&self, channel: Id) -> bool {
+		let Some(Pending::Channel {
+			channel: pending,
+			message,
+			epoch,
+			manual: false,
+			..
+		}) = self.read_state.pending
+		else {
+			return false;
+		};
+		pending == channel
+			&& epoch
+				== self
+					.read_state
+					.entries
+					.get(&channel)
+					.map_or(0, |(_, epoch)| *epoch)
+			&& self
+				.channel(channel)
+				.and_then(|channel| channel.last_message)
+				.is_some_and(|latest| latest <= message)
 	}
 	pub fn can_jump_unread(&self) -> bool {
 		self.show_missed_banner()
@@ -1577,6 +1604,47 @@ mod navigation_tests {
 			assert_eq!(state.unread(channel), Some(manual_unread));
 		}
 	}
+
+	#[test]
+	fn returning_to_a_channel_while_its_read_ack_is_pending_does_not_flash_the_banner() {
+		for incoming in [None, Some(Id(501))] {
+			let mut state = state(Some(Id(100)));
+			let mut other = state.channels[0].clone();
+			other.id = Id(2);
+			state.channels.push(other);
+			let Command::MarkRead {
+				channel,
+				message,
+				request,
+				..
+			} = state.prepare_mark_read(Id(500)).unwrap()
+			else {
+				panic!("expected read acknowledgement");
+			};
+			state.select(Id(2));
+			state.select(channel);
+			assert_eq!(state.selected, Some(channel));
+			state.history(None);
+			if let Some(incoming) = incoming {
+				state
+					.apply_read_state(Event::Latest(vec![(channel, Patch::Value(incoming))]))
+					.unwrap();
+			}
+			assert_eq!(state.read_marker(channel), Some(Some(Id(100))));
+			assert_eq!(state.missed(channel), Some(true));
+			assert_eq!(state.show_missed_banner(), incoming.is_some());
+			state
+				.apply_read_state(Event::Result {
+					channel,
+					message,
+					request,
+					result: Err(Failure::Ambiguous),
+				})
+				.unwrap();
+			assert!(state.show_missed_banner(), "failed ACK restores the banner");
+		}
+	}
+
 	/// Covers profile-less confirmed ignores and Gateway updates through count refresh, partial read and subsequent unignore.
 	#[test]
 	fn profileless_ignored_authors_cannot_erase_later_unread_mentions() {
