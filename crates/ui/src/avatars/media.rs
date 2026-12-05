@@ -1012,6 +1012,13 @@ pub fn is_motion_video(url: &str) -> bool {
 	})
 }
 
+pub fn is_avif_source(url: &str) -> bool {
+	url.split(['?', '#'])
+		.next()
+		.and_then(|path| path.rsplit_once('.'))
+		.is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("avif"))
+}
+
 /// Whether the media worker may fetch this clip, mirroring its motion-video rule.
 fn fetchable_clip(url: &str) -> bool {
 	model::valid_discord_media_url(url)
@@ -1040,21 +1047,22 @@ fn pick(media: &model::EmbedMedia, animate: bool) -> Option<(&str, bool)> {
 	{
 		return Some((video, animate));
 	}
-	let original_gif = media.url.as_deref().filter(|url| {
+	let original_animation = media.url.as_deref().filter(|url| {
 		let p = path(url);
 		animate
 			&& (model::valid_gif_url(url)
 				|| url.starts_with("https://cdn.discordapp.com/")
 				|| url.starts_with("https://media.discordapp.net/"))
-			&& (p.ends_with(".gif") || p.ends_with(".webp"))
+			&& (p.ends_with(".gif") || p.ends_with(".webp") || is_avif_source(url))
 	});
-	let raw = original_gif
+	let raw = original_animation
 		.or(media.proxy_url.as_deref())
 		.or(media.url.as_deref())?;
 	let may_animate = animate
-		&& path(raw).rsplit_once('.').is_some_and(|(_, extension)| {
-			extension.eq_ignore_ascii_case("gif") || extension.eq_ignore_ascii_case("webp")
-		});
+		&& (is_avif_source(raw)
+			|| path(raw).rsplit_once('.').is_some_and(|(_, extension)| {
+				extension.eq_ignore_ascii_case("gif") || extension.eq_ignore_ascii_case("webp")
+			}));
 	Some((raw, may_animate))
 }
 
@@ -1074,6 +1082,17 @@ mod retention_tests {
 		let picked = pick(&media, true).expect("playable webp selected");
 		assert_eq!(picked.0, "https://static.klipy.com/ii/synthetic/a1.webp");
 		assert!(picked.1);
+	}
+
+	#[test]
+	fn avif_uses_the_original_for_motion_and_the_proxy_for_stills() {
+		let media = model::EmbedMedia {
+			url: Some("https://cdn.discordapp.com/attachments/1/2/picture.AVIF?ex=abc&hm=def".into()),
+			proxy_url: Some("https://media.discordapp.net/attachments/1/2/preview.webp".into()),
+			..Default::default()
+		};
+		assert_eq!(pick(&media, true), media.url.as_deref().map(|url| (url, true)));
+		assert_eq!(pick(&media, false), media.proxy_url.as_deref().map(|url| (url, false)));
 	}
 
 	fn load(library: &mut MediaLibrary, ctx: &egui::Context, index: usize) -> Rendition {

@@ -66,3 +66,13 @@ and is embedded only in decoder tests. Generated with FFmpeg 6.1.1:
 ```sh
 ffmpeg -f lavfi -i color=c=blue:s=4096x64:r=1 -frames:v 2 -c:v libx264 -threads 2 -preset ultrafast -crf 30 -pix_fmt yuv420p -movflags +faststart video-wide.mov
 ```
+
+## Synthetic animated AVIF fixture
+
+`avif-two-colors.avif` contains two original 32x32 frames (red, then blue) at 5 fps,
+plus the file's primary still item. It is used only by tests and shares Serein's MIT
+OR Apache-2.0 license. It was generated with development-only FFmpeg and libaom.
+
+```sh
+ffmpeg -f lavfi -i 'color=red:s=32x32:r=5:d=0.2' -f lavfi -i 'color=blue:s=32x32:r=5:d=0.2' -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' -c:v libaom-av1 -cpu-used 8 -threads 1 -frames:v 2 -f avif avif-two-colors.avif
+```

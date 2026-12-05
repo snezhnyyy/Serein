@@ -916,6 +916,12 @@ fn media_urls(rendition: &Rendition) -> Option<MediaUrls> {
 		),
 		Motion::Animated if let Some(video) = motion_video_source(source) => (Some(video), None),
 		Motion::Animated if provider => (Some(source.to_owned()), None),
+		Motion::Animated if ui::is_avif_source(source) => {
+			return proxy_base(source).map(|_| MediaUrls {
+				primary: source.to_owned(),
+				fallback: proxy_url(source, size, ProxyFormat::Gif),
+			});
+		}
 		Motion::Animated if webp => (
 			proxy_url(source, size, ProxyFormat::AnimatedWebp),
 			proxy_url(source, size, ProxyFormat::Gif),
@@ -1771,7 +1777,7 @@ async fn load(job: Job) -> Loaded {
 		if cancel.load(Ordering::Acquire) {
 			return Loaded::cancelled(id, key, until);
 		}
-		let clip = is_isobmff(&bytes);
+		let complete_clip = is_isobmff(&bytes) && !is_avif_sequence(&bytes);
 		let (image, frames, _, cancelled) = decode_blocking(
 			id,
 			&key,
@@ -1787,7 +1793,7 @@ async fn load(job: Job) -> Loaded {
 		}
 		// A single stored frame is fetched again: a static rendition may share its cache name.
 		// A cached clip is already the full source; fetching it again cannot improve decoding.
-		if image.is_some() && (!animated || frames.len() >= 2 || clip) {
+		if image.is_some() && (!animated || frames.len() >= 2 || complete_clip) {
 			return Loaded {
 				id,
 				key,
@@ -1816,8 +1822,8 @@ async fn load(job: Job) -> Loaded {
 			let Some(bytes) = fetch(client, &key, url, &mut until).await else {
 				continue;
 			};
-			let cancelled;
-			(image, frames, fetched, cancelled) = decode_blocking(
+			let avif_sequence = animated && is_avif_sequence(&bytes);
+			let (next_image, next_frames, next_fetched, cancelled) = decode_blocking(
 				id,
 				&key,
 				bytes,
@@ -1830,9 +1836,17 @@ async fn load(job: Job) -> Loaded {
 			if cancelled || cancel.load(Ordering::Acquire) {
 				return Loaded::cancelled(id, key, until);
 			}
-			if image.is_some() {
-				break;
+			if next_image.is_none() {
+				continue;
 			}
+			if avif_sequence && next_frames.len() < 2 {
+				// Keep the opening image while trying the existing animated proxy.
+				stale = next_image;
+				early = None;
+				continue;
+			}
+			(image, frames, fetched) = (next_image, next_frames, next_fetched);
+			break;
 		}
 	}
 	if cancel.load(Ordering::Acquire) {
@@ -2236,9 +2250,20 @@ fn decode_motion_video_with_cancel(
 	let mut fit = budget.fit;
 	let mut shrinks = budget.shrinks;
 	let mut posted = false;
-	let bytes: Arc<[u8]> = bytes.into();
-	let mut decoder = open_preview_decoder(bytes, started)?;
-	let duration = decoder.info().duration;
+	let avif = is_avif_sequence(bytes);
+	// An AVIF can expose a still item before the animation track. Present only
+	// the timed tracks to the platform video decoder, preserving sample offsets.
+	let video: Arc<[u8]> = if avif {
+		avif_sequence_video(bytes)?.into()
+	} else {
+		bytes.into()
+	};
+	let mut decoder = open_preview_decoder(video, started)?;
+	let info = decoder.info();
+	if avif && info.width.max(info.height) > ANIMATION_CANVAS {
+		return None;
+	}
+	let duration = info.duration;
 	let mut frames: Vec<(f64, Arc<egui::ColorImage>)> = Vec::new();
 	let mut total = 0usize;
 	let mut stride = 1usize;
@@ -2294,6 +2319,9 @@ fn decode_motion_video_with_cancel(
 						.sum();
 					stride *= 2;
 				}
+				if total + 2 * frame_bytes > budget.bytes || frames.len() >= budget.count {
+					return None;
+				}
 				if !posted {
 					first(&stored);
 					posted = true;
@@ -2333,6 +2361,59 @@ fn is_isobmff(bytes: &[u8]) -> bool {
 			&bytes[4..8],
 			b"ftyp" | b"moov" | b"mdat" | b"free" | b"skip" | b"wide"
 		)
+}
+
+/// Returns the extent and header length of a top-level ISO BMFF box.
+fn bmff_box(bytes: &[u8]) -> Option<(usize, usize)> {
+	let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?);
+	bytes.get(4..8)?;
+	let (size, header) = match size {
+		0 => (bytes.len(), 8),
+		1 => (
+			usize::try_from(u64::from_be_bytes(bytes.get(8..16)?.try_into().ok()?)).ok()?,
+			16,
+		),
+		size => (size as usize, 8),
+	};
+	(header <= size && size <= bytes.len()).then_some((size, header))
+}
+
+fn is_avif_sequence(bytes: &[u8]) -> bool {
+	let Some((size, header)) = bmff_box(bytes) else {
+		return false;
+	};
+	if &bytes[4..8] != b"ftyp" || size - header < 8 {
+		return false;
+	}
+	&bytes[header..header + 4] == b"avis"
+		|| bytes[header + 8..size].chunks_exact(4).any(|brand| brand == b"avis")
+}
+
+fn avif_sequence_video(bytes: &[u8]) -> Option<Vec<u8>> {
+	if !is_avif_sequence(bytes) {
+		return None;
+	}
+	let (mut offset, header) = bmff_box(bytes)?;
+	let mut video = bytes.to_vec();
+	video[header..header + 4].copy_from_slice(b"isom");
+	for brand in video[header + 8..offset].chunks_exact_mut(4) {
+		if matches!(&*brand, b"avis" | b"avif" | b"mif1" | b"msf1" | b"miaf") {
+			brand.copy_from_slice(b"isom");
+		}
+	}
+	let mut has_movie = false;
+	while offset < bytes.len() {
+		let (size, _) = bmff_box(&bytes[offset..])?;
+		let kind = &mut video[offset + 4..offset + 8];
+		match &*kind {
+			b"moov" => has_movie = true,
+			// The top-level metadata describes the standalone still image, not the movie.
+			b"meta" => kind.copy_from_slice(b"free"),
+			_ => {}
+		}
+		offset += size;
+	}
+	has_movie.then_some(video)
 }
 
 fn frame_delay(seconds: f64) -> Duration {
@@ -4111,6 +4192,30 @@ fn provider_clip_stills_fetch_the_clip_and_unknown_hosts_stay_unfetched() {
 	assert_eq!(still(proxied), Some((proxied.to_owned(), None)));
 	assert!(is_isobmff(b"\0\0\0\x18ftypmp42"));
 	assert!(decode(b"\0\0\0\x18ftypmp42 not a clip", &budget("gif:x")).is_none());
+}
+
+#[test]
+fn animated_avif_keeps_the_original_track_and_preserves_its_sample_offsets() {
+	let source = "https://cdn.discordapp.com/attachments/1/2/picture.avif?ex=abc&hm=def";
+	let key = format!("media:va:32x32:{source}");
+	let rendition = Rendition::parse(&key).unwrap();
+	let urls = media_urls(&rendition).unwrap();
+	assert_eq!(urls.primary, source);
+	assert!(urls.fallback.unwrap().contains("format=gif"));
+	assert!(budget(&key).frames.is_some());
+
+	let sequence = include_bytes!("../tests/fixtures/avif-two-colors.avif");
+	let video = avif_sequence_video(sequence).unwrap();
+	assert_eq!(sequence.len(), video.len());
+	assert!(is_isobmff(&video));
+	assert!(!is_avif_sequence(&video));
+	let (ftyp, _) = bmff_box(sequence).unwrap();
+	let (meta, _) = bmff_box(&sequence[ftyp..]).unwrap();
+	assert_eq!(&sequence[ftyp + 4..ftyp + 8], b"meta");
+	assert_eq!(&video[ftyp + 4..ftyp + 8], b"free");
+	assert_eq!(&sequence[ftyp + meta..], &video[ftyp + meta..]);
+	assert!(avif_sequence_video(&sequence[..sequence.len() - 1]).is_none());
+	assert!(avif_sequence_video(b"\0\0\0\x10ftypavif\0\0\0\0").is_none());
 }
 
 #[test]
