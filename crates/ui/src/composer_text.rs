@@ -1235,9 +1235,8 @@ mod tests {
 		assert!(!Arc::ptr_eq(&first, &draft()));
 	}
 
-	/// A double-click selects the whole Arabic word, and the release frames keep it.
 	#[test]
-	fn rtl_double_click_keeps_the_whole_word() {
+	fn rtl_clicks_select_word_then_line_and_clear_after_the_third_click() {
 		let ctx = egui::Context::default();
 		crate::fonts::install(&ctx);
 		let mut avatars = Avatars::default();
@@ -1245,6 +1244,7 @@ mod tests {
 		let mut text = "مرحبا بك".to_owned();
 		let id = egui::Id::unique("rtl-double-click");
 		let point = std::cell::Cell::new(egui::Pos2::ZERO);
+		let line_end = text.chars().count();
 		let mut frame = |time: f64, events: Vec<egui::Event>| {
 			ctx.run_ui(
 				egui::RawInput {
@@ -1293,11 +1293,22 @@ mod tests {
 			frame(time, vec![button(pressed)]);
 		}
 		frame(1.2, vec![]);
-		let range = egui::text_edit::TextEditState::load(&ctx, id)
-			.and_then(|state| state.cursor.char_range())
-			.unwrap();
-		let [min, max] = range.sorted_cursors();
-		assert_eq!((min.index.0, max.index.0), (0, 5), "the whole first word");
+		let selection = || {
+			let range = egui::text_edit::TextEditState::load(&ctx, id)
+				.and_then(|state| state.cursor.char_range())
+				.unwrap();
+			let [min, max] = range.sorted_cursors();
+			(min.index.0, max.index.0)
+		};
+		assert_eq!(selection(), (0, 5), "the whole first word");
+		frame(1.25, vec![button(true)]);
+		frame(1.30, vec![button(false)]);
+		assert_eq!(selection(), (0, line_end), "the whole line");
+		frame(1.35, vec![button(true)]);
+		frame(1.40, vec![button(false)]);
+		let (start, end) = selection();
+		assert_eq!(start, end, "a fourth click clears the selection");
+		assert!(start > 0 && start < 5, "the caret stays inside the clicked word");
 	}
 
 	#[test]
