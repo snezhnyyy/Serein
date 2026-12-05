@@ -4263,7 +4263,7 @@ fn animated_avif_uses_both_timed_frames_in_the_platform_decoder() {
 	.expect("GStreamer should decode the AV1 animation track");
 	assert_eq!(frames.len(), 2);
 	assert_eq!(frames[0].0, Duration::from_millis(200));
-	assert_ne!(frames[0].1.pixels, frames[1].1.pixels);
+	assert_ne!(frames[0].1.pixels(), frames[1].1.pixels());
 }
 
 #[test]
