@@ -59,12 +59,12 @@ pub enum Reconnect {
 	Identify,
 	Stop,
 }
-/// Serein conservatively stops on malformed traffic and rate-limit closes even where
-/// Discord permits reconnecting; replaying the same producer could repeat the violation.
+/// Serein stops on malformed traffic. Rate-limit closes (4008) resume after a cooldown
+/// charged to the recovery budget.
 /// 4015 (unofficial: too many user-account sessions) stops too, since every identify adds one.
 pub fn close_action(code: u16) -> Reconnect {
 	match code {
-		4001..=4005 | 4008 | 4010..=4015 | 1008 | 1009 => Reconnect::Stop,
+		4001..=4005 | 4010..=4015 | 1008 | 1009 => Reconnect::Stop,
 		4007 | 4009 => Reconnect::Identify,
 		_ => Reconnect::Resume,
 	}
@@ -214,7 +214,7 @@ pub enum Action {
 	Recovering {
 		wait_secs: u16,
 	},
-	/// The fresh-session budget is spent, so the session ends.
+	/// The recovery budget is spent, so the session ends.
 	BudgetSpent,
 	Stopped,
 }
@@ -229,13 +229,13 @@ pub struct Report {
 	pub code: Option<u16>,
 	/// Whether this connection had reached READY.
 	pub ready: bool,
-	/// Fresh-session recoveries charged in the current window.
+	/// Recoveries charged in the current window.
 	pub recoveries: u8,
 	pub action: Action,
 }
 
-/// Fresh sessions allowed after unreadable traffic. A local limit, not a verified service
-/// quota: a decoder that keeps failing must stop instead of identifying in a loop.
+/// Limits fresh sessions after unreadable traffic and resumes after rate-limit closes.
+/// Persistent failures must stop instead of reconnecting in a loop.
 const RECOVERY_WINDOW: Duration = Duration::from_secs(30 * 60);
 #[cfg(not(test))]
 const RECOVERY_WAITS: [Duration; 3] = [
@@ -263,6 +263,49 @@ impl RecoveryBudget {
 		Some((used as u8 + 1, RECOVERY_WAITS[used]))
 	}
 }
+const RATE_LIMIT_CLOSE: u16 = 4008;
+const RATE_LIMIT_SPENT: Failure =
+	Failure::ProtocolAt("Gateway rate limit recovery budget spent; reconnect explicitly");
+
+/// A per-socket token bucket. Twelve initial tokens plus one every 750 ms budgets
+/// fewer than 100 sends per minute. Background producers leave three tokens for voice.
+/// Identify/Resume and required heartbeats always send, even when the bucket is empty.
+struct SendBudget {
+	full_at: Instant,
+}
+impl SendBudget {
+	const CAPACITY: u32 = 12;
+	const REFILL: Duration = Duration::from_millis(750);
+	const VOICE_RESERVE: u32 = 3;
+
+	fn new() -> Self {
+		Self {
+			full_at: Instant::now(),
+		}
+	}
+	fn available_at(&self, frames: u32) -> Instant {
+		self.full_at
+			.checked_sub(Self::REFILL * (Self::CAPACITY - frames))
+			.unwrap_or_else(Instant::now)
+	}
+	fn background_at(&self, frames: u32) -> Instant {
+		self.available_at(Self::VOICE_RESERVE + frames)
+	}
+	async fn send(
+		&mut self,
+		socket: &mut (impl futures_util::Sink<Frame> + Unpin),
+		packet: Frame,
+	) -> bool {
+		let now = Instant::now();
+		let full_at = self.full_at.max(now) + Self::REFILL;
+		self.full_at = full_at.min(now + Self::REFILL * Self::CAPACITY);
+		matches!(
+			timeout(Duration::from_secs(5), socket.send(packet)).await,
+			Ok(Ok(()))
+		)
+	}
+}
+
 /// The Gateway address the web client's page config names (unofficial; observed as
 /// `GATEWAY_ENDPOINT`). Serein does not ask REST for it. It still passes [`validated_url`].
 pub const GATEWAY_URL: &str = "wss://gateway.discord.gg";
@@ -653,6 +696,10 @@ pub struct MemberSubscription {
 	pub ranges: Vec<[usize; 2]>,
 }
 
+// A switch can unsubscribe, enable typing, move held ranges away and request final ranges.
+const MEMBER_SWITCH_FRAMES: u32 = 4;
+const MEMBER_RETRY_FRAMES: u32 = 2;
+const MEMBER_SUBSCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
 const MEMBER_LIST_BYTES: usize = 256 * 1024;
 /// Busy lists batch many row moves into one dispatch; each costs at most one 200-slot shift.
 const MAX_MEMBER_OPS: usize = 1024;
@@ -1579,6 +1626,7 @@ async fn run_recoverable(
 			activity_enabled,
 			reconnect,
 			&mut established,
+			&mut budget,
 			&site,
 			report,
 			&emit,
@@ -1598,6 +1646,10 @@ async fn run_recoverable(
 			recoveries: 0,
 			action: Action::Stopped,
 		};
+		if site == Site::Close(RATE_LIMIT_CLOSE) && failure == RATE_LIMIT_SPENT {
+			// The socket path already reported the exhausted budget.
+			return Err(failure);
+		}
 		if !established
 			|| !site.recoverable()
 			|| sink_failed.load(std::sync::atomic::Ordering::Relaxed)
@@ -1622,19 +1674,57 @@ async fn run_recoverable(
 			..outcome
 		});
 		emit(Event::Disconnected)?;
-		// A reconnect request does not shorten this wait. Voice controls are discarded as on
-		// any reconnect, so their bounded queue cannot fill and end the session meanwhile.
-		let wait = sleep(wait + Duration::from_millis(jitter_ms(wait.as_millis() as u64 / 6)));
-		tokio::pin!(wait);
-		let mut controls_open = true;
-		loop {
-			tokio::select! {
-				() = &mut wait => break,
-				control = voice_controls.recv(), if controls_open => controls_open = control.is_some(),
-			}
+		wait_for_recovery(wait, &mut voice_controls, None).await;
+	}
+}
+
+/// Explicit reconnect requests cannot shorten a recovery cooldown. Discard stale voice
+/// controls while disconnected so their bounded queue cannot fill during the wait.
+async fn wait_for_recovery(
+	wait: Duration,
+	voice_controls: &mut mpsc::Receiver<client_core::voice::Command>,
+	reconnect: Option<&Notify>,
+) {
+	let wait = sleep(wait + Duration::from_millis(jitter_ms(wait.as_millis() as u64 / 6)));
+	tokio::pin!(wait);
+	let mut controls_open = true;
+	loop {
+		tokio::select! {
+			biased;
+			() = &mut wait => break,
+			() = recovery_signal(reconnect) => {},
+			control = voice_controls.recv(), if controls_open => controls_open = control.is_some(),
 		}
 	}
 }
+
+fn rate_limit_cooldown(
+	budget: &mut RecoveryBudget,
+	ready: bool,
+	report: &dyn Fn(Report),
+) -> Result<Duration, Failure> {
+	let Some((recoveries, wait)) = budget.charge(Instant::now()) else {
+		report(Report {
+			cause: Site::Close(RATE_LIMIT_CLOSE).cause(),
+			dispatch: "",
+			code: Some(RATE_LIMIT_CLOSE),
+			ready,
+			recoveries: RECOVERY_WAITS.len() as u8,
+			action: Action::BudgetSpent,
+		});
+		return Err(RATE_LIMIT_SPENT);
+	};
+	report(Report {
+		cause: Site::Close(RATE_LIMIT_CLOSE).cause(),
+		dispatch: "",
+		code: Some(RATE_LIMIT_CLOSE),
+		ready,
+		recoveries,
+		action: Action::Reconnecting,
+	});
+	Ok(wait)
+}
+
 /// One session's lifetime, from its first dial through every ordinary reconnect and resume.
 /// Its replay state is local, so a fresh call holds nothing from the session before it.
 #[allow(clippy::too_many_arguments)]
@@ -1647,6 +1737,7 @@ async fn run_session(
 	activity_enabled: bool,
 	reconnect: Option<&Notify>,
 	established: &mut bool,
+	budget: &mut RecoveryBudget,
 	site: &SiteCell,
 	report: &(dyn Fn(Report) + Sync),
 	emit: &impl Fn(Event) -> Result<(), Failure>,
@@ -1694,6 +1785,7 @@ async fn run_session(
 	let mut known_guilds = std::collections::BTreeSet::new();
 	let mut voice_open = true;
 	let mut skip_backoff = false;
+	let mut rate_limit_wait = None;
 	// Survives RESUME: the Gateway session keeps the heartbeat session it was told about.
 	let mut qos = Qos::default();
 	let mut app_use = ACTIVITY.subscribe();
@@ -1705,7 +1797,9 @@ async fn run_session(
 			calls.disconnected();
 			while voice_controls.try_recv().is_ok() {}
 			emit(Event::Disconnected)?;
-			if !std::mem::take(&mut skip_backoff) {
+			if let Some(wait) = rate_limit_wait.take() {
+				wait_for_recovery(wait, voice_controls, reconnect).await;
+			} else if !std::mem::take(&mut skip_backoff) {
 				let _ = recoverable_wait(
 					sleep(Duration::from_millis(
 						(1000_u64 << attempt.min(5)) + jitter_ms(1000),
@@ -1773,8 +1867,14 @@ async fn run_session(
 			return Err(failure);
 		}
 		if let Ok(Ok(Frame::Close(Some(close)))) = &hello {
-			site.set(Site::Close(close.code.into()));
-			state.close(close.code.into())?;
+			let code = close.code.into();
+			site.set(Site::Close(code));
+			state.close(code)?;
+			if code == RATE_LIMIT_CLOSE {
+				rate_limit_wait = Some(rate_limit_cooldown(budget, was_ready, report)?);
+				attempt = next_attempt(attempt, None);
+				continue;
+			}
 		}
 		let Ok(Ok(Frame::Text(text))) = hello else {
 			state.failed();
@@ -1825,14 +1925,11 @@ async fn run_session(
 			Handshake::Resume(value) => Zeroizing::new(value.to_string()),
 			Handshake::Identify(text) => text,
 		};
-		if !matches!(
-			timeout(
-				Duration::from_secs(5),
-				socket.send(Frame::Text(encoded.as_str().to_owned().into())),
-			)
-			.await,
-			Ok(Ok(()))
-		) {
+		let mut sends = SendBudget::new();
+		if !sends
+			.send(&mut socket, Frame::Text(encoded.as_str().to_owned().into()))
+			.await
+		{
 			state.failed();
 			attempt = next_attempt(attempt, None);
 			continue;
@@ -1850,7 +1947,8 @@ async fn run_session(
 		let mut active_members: Option<ActiveMembers> = None;
 		let mut direct_presence = presence::Pending::default();
 		let mut shared_presence = presence::Pending::shared();
-		let mut sent_members = false;
+		let mut subscription_due = Some(Instant::now());
+		let mut qos_due = None;
 		let mut members_deadline: Option<Instant> = None;
 		let mut subscriptions_open = true;
 		let mut queries_open = true;
@@ -1862,120 +1960,41 @@ async fn run_session(
 				observe(outgoing_activity.observation)?;
 				last_observation = Some(outgoing_activity.observation);
 			}
-			if ready_at.is_some() && !sent_members {
-				let subscription = subscriptions.borrow_and_update().clone();
-				if let Some(subscription) = subscription {
-					if subscription.list_id.len() > 32 {
-						return Err(Failure::Protocol);
-					}
-					if !subscription.thread && !validate_member_ranges(&subscription.ranges) {
-						return Err(Failure::Protocol);
-					}
-					let ranges = subscription_packet(
-						subscription.guild,
-						true,
-						Some((subscription.channel, subscription.ranges.as_slice())),
-						subscription.thread,
-					);
-					// The empty-channels frame is only the first guild subscribe. Sending it
-					// again replaces the open channel and drops the history stream.
-					let guild_open = active_members.as_ref().is_some_and(|active| {
-						active.subscription.guild == subscription.guild
-							&& !active.subscription.thread
-							&& !subscription.thread
-					});
-					if !guild_open {
-						let typing = subscription_packet(subscription.guild, true, None, false);
-						if !matches!(
-							timeout(Duration::from_secs(5), socket.send(typing)).await,
-							Ok(Ok(()))
-						) {
-							break;
-						}
-					}
-					// Discord may still hold these ranges from an earlier visit, and would then
-					// send no SYNC for a list this client no longer has. Move them away first.
-					if !subscription.thread
-						&& active_members.is_none()
-						&& ranged.may_hold(subscription.guild)
-					{
-						member_diagnostics
-							.record("subscription: moved held ranges before requesting");
-						let away = elsewhere(&subscription.ranges);
-						let away = subscription_packet(
-							subscription.guild,
-							true,
-							Some((subscription.channel, &away)),
-							false,
-						);
-						if !matches!(
-							timeout(Duration::from_secs(5), socket.send(away)).await,
-							Ok(Ok(()))
-						) {
-							break;
-						}
-					}
-					if !matches!(
-						timeout(Duration::from_secs(5), socket.send(ranges)).await,
-						Ok(Ok(()))
-					) {
-						break;
-					}
-					member_diagnostics.record("subscription sent: member ranges");
-					if !subscription.thread {
-						ranged.insert(subscription.guild);
-					}
-					if let Some(active) = &mut active_members {
-						// Channels with the same list identity share the existing SYNC.
-						// A new viewport still has to move the stored span, or the next
-						// snapshot keeps the previous hundred slots under the new ranges.
-						if !subscription.thread
-							&& !active.subscription.thread
-							&& active.subscription.ranges != subscription.ranges
-						{
-							active.retarget_ranges(subscription.ranges.clone());
-						}
-						active.subscription = subscription;
-						active.clear_presence();
-						let freshness = if active.synced && !active.awaiting_sync {
-							Freshness::Fresh
-						} else {
-							Freshness::Loading
-						};
-						if active.awaiting_sync {
-							members_deadline = Some(Instant::now() + Duration::from_secs(15));
-						}
-						emit(Event::Members(active.snapshot(freshness)))?;
-					} else {
-						let mut active = ActiveMembers::new(subscription);
-						if !active.subscription.thread
-							&& let Some(index) = retired_lists.iter().position(|(guild, id, _)| {
-								*guild == active.subscription.guild
-									&& *id == active.subscription.list_id
-							}) {
-							active.wire_list = retired_lists.remove(index).2;
-						}
-						active_members = Some(active);
-						members_deadline = Some(Instant::now() + Duration::from_secs(15));
-					}
-				}
-				if active_members.is_none() {
-					member_diagnostics.record(
-						"no active server subscription (closed pane or unavailable metadata)",
-					);
-				}
-				sent_members = true;
-			}
 			let presence_deadline = active_members
 				.as_ref()
 				.and_then(|active| active.presence_deadline);
+			let subscription_deadline =
+				subscription_due.map(|due| due.max(sends.background_at(MEMBER_SWITCH_FRAMES)));
+			let member_retry_deadline =
+				members_deadline.map(|due| due.max(sends.background_at(MEMBER_RETRY_FRAMES)));
+			// Other background producers must leave room for a pending member-list batch.
+			let member_reserve = if subscription_due.is_some() {
+				MEMBER_SWITCH_FRAMES
+			} else if members_deadline.is_some_and(|due| due <= Instant::now()) {
+				MEMBER_RETRY_FRAMES
+			} else {
+				0
+			};
+			let voice_send_at = sends.available_at(3);
+			let probe_send_at = sends.available_at(1);
+			let voice_state_deadline = calls
+				.state_deadline
+				.map(|due| due.max(sends.available_at(1)));
+			let background_send_at = sends.background_at(1 + member_reserve);
+			let qos_send_at = sends.background_at(3 + member_reserve);
+			let query_deadline = queries.deadline(background_send_at);
 			let activity_deadline = if activity_enabled && ready_at.is_some() {
-				outgoing_activity.deadline()
+				outgoing_activity.deadline().map(|due| due.max(background_send_at))
 			} else {
 				None
 			};
 			tokio::select! {
-				() = recovery_signal(reconnect), if was_ready => {
+				() = async {
+					if ready_at.is_some() {
+						tokio::time::sleep_until(probe_send_at).await;
+					}
+					recovery_signal(reconnect).await;
+				}, if was_ready => {
 					// READY/RESUMED can reach the transport before the UI drains its events.
 					// Consume a late recovery request without dropping that healthy socket.
 					if ready_at.is_none() {
@@ -1986,7 +2005,7 @@ async fn run_session(
 					// heartbeats. Confirm it now with a heartbeat; a healthy socket acknowledges it.
 					if probe_deadline.is_none() {
 						let packet = qos.heartbeat(state.sequence);
-						if !matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(packet.into()))).await, Ok(Ok(()))) { skip_backoff = true; break; }
+						if !sends.send(&mut socket, Frame::Text(packet.into())).await { skip_backoff = true; break; }
 						heartbeat.sent(Instant::now());
 						probe_deadline = Some(Instant::now() + PROBE_TIMEOUT);
 					}
@@ -1999,25 +2018,26 @@ async fn run_session(
 					presence_open = changed.is_ok();
 					outgoing_activity.update_presence(&own_presence.borrow_and_update())?;
 				}
-				// The process-wide sender never closes.
+				// The process-wide sender never closes. Keep the latest state even while
+				// immediate QoS reports are waiting for send capacity.
 				_ = app_use.changed() => {
 					let began = qos.observe(*app_use.borrow_and_update());
 					if ready_at.is_some() {
-						// Use that begins is reported at once. A heartbeat session it starts
-						// is announced and followed by another report, as recorded.
-						let session = qos.session();
-						let mut packets = Vec::new();
-						if began { packets.push(qos.heartbeat(state.sequence)); }
-						if let Some(session) = session {
-							packets.push(session);
-							packets.push(qos.heartbeat(state.sequence));
-						}
-						let mut sent = true;
-						for packet in packets {
-							sent &= matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(packet.into()))).await, Ok(Ok(())));
-							heartbeat.sent(Instant::now());
-						}
-						if !sent { break; }
+						qos_due = Some(began || qos_due.unwrap_or(false));
+					}
+				}
+				_ = tokio::time::sleep_until(qos_send_at), if qos_due.is_some() => {
+					let session = qos.session();
+					if qos_due.take() == Some(true) {
+						let packet = qos.heartbeat(state.sequence);
+						if !sends.send(&mut socket, Frame::Text(packet.into())).await { break; }
+						heartbeat.sent(Instant::now());
+					}
+					if let Some(session) = session {
+						let packet = qos.heartbeat(state.sequence);
+						if !sends.send(&mut socket, Frame::Text(session.into())).await
+							|| !sends.send(&mut socket, Frame::Text(packet.into())).await { break; }
+						heartbeat.sent(Instant::now());
 					}
 				}
 				changed = afk.changed(), if afk_open => {
@@ -2039,13 +2059,16 @@ async fn run_session(
 					outgoing_activity.update_presence(&own_presence.borrow_and_update())?;
 					outgoing_activity.update_afk(*afk.borrow_and_update());
 					if let Some(packet) = outgoing_activity.packet(Instant::now())
-						&& !matches!(timeout(Duration::from_secs(5), socket.send(packet)).await, Ok(Ok(()))) { break; }
+						&& !sends.send(&mut socket, packet).await { break; }
 				}
 				_=tokio::time::sleep_until(direct_presence.deadline.into_iter().chain(shared_presence.deadline).min().unwrap_or(ready_deadline)), if (direct_presence.deadline.is_some() || shared_presence.deadline.is_some()) && ready_at.is_some() => {
 					if let Some(event)=direct_presence.take() { emit(event)?; }
 					if let Some(event)=shared_presence.take() { emit(event)?; }
 				}
-				command=voice_controls.recv(), if voice_open && ready_at.is_some() => {
+				command = async {
+					tokio::time::sleep_until(voice_send_at).await;
+					voice_controls.recv().await
+				}, if voice_open && ready_at.is_some() => {
 					let Some(command)=command else {voice_open=false;continue;};
 					if let client_core::voice::Command::ConfirmSession {channel,request,revision}=command {
 						if let Some(event)=calls.confirm_session(channel,request,revision) {emit(event)?;}
@@ -2070,19 +2093,19 @@ async fn run_session(
 						emit(Event::Voice(client_core::voice::Event::Departed { channel, request }))?;
 					}
 					if let Some(channel)=connect && let Some(packet)=calls.packet(client_core::voice::Command::Sync { channel })?
-						&& !matches!(timeout(Duration::from_secs(5),socket.send(packet)).await,Ok(Ok(()))) {break;}
-					if let Some(packet)=packet && !matches!(timeout(Duration::from_secs(5),socket.send(packet)).await,Ok(Ok(()))) {
+						&& !sends.send(&mut socket, packet).await {break;}
+					if let Some(packet)=packet && !sends.send(&mut socket, packet).await {
 						if matches!(command,client_core::voice::Command::SetMute{..}|client_core::voice::Command::SetCamera{..}) {
 							calls.state_send_failed();
 						}
 						break;
 					}
 					if let Some(channel)=connect && let Some(packet)=calls.channel_info_packet(channel)
-						&& !matches!(timeout(Duration::from_secs(5),socket.send(packet)).await,Ok(Ok(()))) {break;}
+						&& !sends.send(&mut socket, packet).await {break;}
 				}
 
-				_=tokio::time::sleep_until(calls.state_deadline.unwrap_or(ready_deadline)), if calls.state_deadline.is_some() && ready_at.is_some() => {
-					if let Some(packet)=calls.flush_state() && !matches!(timeout(Duration::from_secs(5),socket.send(packet)).await,Ok(Ok(()))) {
+				_=tokio::time::sleep_until(voice_state_deadline.unwrap_or(ready_deadline)), if voice_state_deadline.is_some() && ready_at.is_some() => {
+					if let Some(packet)=calls.flush_state() && !sends.send(&mut socket, packet).await {
 						calls.state_send_failed();
 						break;
 					}
@@ -2094,75 +2117,174 @@ async fn run_session(
 					queries_open = changed.is_ok();
 					queries.update(&member_queries.borrow_and_update());
 				}
-				_ = tokio::time::sleep_until(queries.deadline().unwrap_or(ready_deadline)), if queries.deadline().is_some() && ready_at.is_some() => {
-					if let Some(packet) = queries.tick(&emit)?
-						&& !matches!(timeout(Duration::from_secs(5), socket.send(packet)).await, Ok(Ok(()))) { break; }
+				_ = tokio::time::sleep_until(query_deadline.unwrap_or(ready_deadline)), if query_deadline.is_some() && ready_at.is_some() => {
+					if let Some(packet) = queries.tick(&emit, background_send_at)?
+						&& !sends.send(&mut socket, packet).await { break; }
 				}
-				changed=subscriptions.changed(), if subscriptions_open && ready_at.is_some() => {
-					subscriptions_open=changed.is_ok();
-					let next = subscriptions.borrow().clone();
-					let mut range_only = false;
-					let same_list = subscriptions_open && (members_deadline.is_some() || active_members.as_ref().is_some_and(|active| active.synced)) && active_members.as_ref().is_some_and(|active| {
-						next.as_ref().is_some_and(|next| {
-							!next.thread && !active.subscription.thread && next.guild == active.subscription.guild && next.list_id == active.subscription.list_id
-						})
-					});
-					if same_list
-						&& let (Some(active), Some(next)) = (active_members.as_mut(), next.as_ref())
-					{
-						let same_identity = next.channel == active.subscription.channel
-							&& next.request == active.subscription.request;
-						if same_identity && next.ranges == active.subscription.ranges {
+				changed = subscriptions.changed(), if subscriptions_open && ready_at.is_some() => {
+					subscriptions_open = changed.is_ok();
+					subscription_due = Some(Instant::now() + MEMBER_SUBSCRIPTION_DEBOUNCE);
+				}
+				_ = tokio::time::sleep_until(subscription_deadline.unwrap_or(ready_deadline)),
+					if subscription_deadline.is_some() && ready_at.is_some() =>
+				{
+					// If a new selection races the timer, give it a full debounce interval.
+					match subscriptions.has_changed() {
+						Ok(true) => {
+							drop(subscriptions.borrow_and_update());
+							subscription_due = Some(Instant::now() + MEMBER_SUBSCRIPTION_DEBOUNCE);
 							continue;
 						}
-						if same_identity && next.ranges != active.subscription.ranges {
-							active.retarget_ranges(next.ranges.clone());
-							active.subscription.channel = next.channel;
-							active.subscription.request = next.request;
-							active.subscription.list_id = next.list_id.clone();
+						Err(_) => subscriptions_open = false,
+						Ok(false) => {}
+					}
+					subscription_due = None;
+					// The watch has one selected channel. Leave the old list and only send
+					// the latest selection, including a close of the pane.
+					let subscription = if subscriptions_open {
+						subscriptions.borrow_and_update().clone()
+					} else {
+						None
+					};
+					let reuse_list = active_members.as_ref().is_some_and(|active| {
+						(members_deadline.is_some() || active.synced)
+							&& subscription.as_ref().is_some_and(|next| {
+								!next.thread && !active.subscription.thread
+									&& next.guild == active.subscription.guild
+									&& next.list_id == active.subscription.list_id
+							})
+					});
+					if reuse_list {
+						if active_members.as_ref().map(|active| &active.subscription) == subscription.as_ref() {
+							continue;
+						}
+					} else {
+						if let Some(old) = active_members.take() {
+							if !old.subscription.thread {
+								retired_lists.retain(|(guild, id, _)| *guild != old.subscription.guild || *id != old.subscription.list_id);
+								if retired_lists.len() == RETIRED_LISTS {
+									retired_lists.remove(0);
+								}
+								retired_lists.push((old.subscription.guild, old.subscription.list_id.clone(), old.wire_list.clone()));
+							}
+							let unsubscribe = subscription_packet(old.subscription.guild, false, None, old.subscription.thread);
+							if !sends.send(&mut socket, unsubscribe).await {
+								break;
+							}
+						}
+						members_deadline = None;
+					}
+					if let Some(subscription) = subscription {
+						if subscription.list_id.len() > 32 {
+							return Err(Failure::Protocol);
+						}
+						if !subscription.thread && !validate_member_ranges(&subscription.ranges) {
+							return Err(Failure::Protocol);
+						}
+						let ranges = subscription_packet(
+							subscription.guild,
+							true,
+							Some((subscription.channel, subscription.ranges.as_slice())),
+							subscription.thread,
+						);
+						// The empty-channels frame is only the first guild subscribe. Sending it
+						// again replaces the open channel and drops the history stream.
+						let guild_open = active_members.as_ref().is_some_and(|active| {
+							active.subscription.guild == subscription.guild
+								&& !active.subscription.thread
+								&& !subscription.thread
+						});
+						if !guild_open {
+							let typing = subscription_packet(subscription.guild, true, None, false);
+							if !sends.send(&mut socket, typing).await {
+								break;
+							}
+						}
+						// Discord may still hold these ranges from an earlier visit, and would then
+						// send no SYNC for a list this client no longer has. Move them away first.
+						if !subscription.thread
+							&& active_members.is_none()
+							&& ranged.may_hold(subscription.guild)
+						{
+							member_diagnostics
+								.record("subscription: moved held ranges before requesting");
+							let away = elsewhere(&subscription.ranges);
+							let away = subscription_packet(
+								subscription.guild,
+								true,
+								Some((subscription.channel, &away)),
+								false,
+							);
+							if !sends.send(&mut socket, away).await {
+								break;
+							}
+						}
+						if !subscription.thread {
+							// A timed-out send may still have reached the service.
+							ranged.insert(subscription.guild);
+						}
+						if !sends.send(&mut socket, ranges).await {
+							break;
+						}
+						member_diagnostics.record("subscription sent: member ranges");
+						if let Some(active) = &mut active_members {
+							// Channels with the same list identity share the existing SYNC.
+							// A new viewport still has to move the stored span, or the next
+							// snapshot keeps the previous hundred slots under the new ranges.
+							if active.subscription.ranges != subscription.ranges {
+								active.retarget_ranges(subscription.ranges.clone());
+							}
+							active.subscription = subscription;
 							active.clear_presence();
+							let freshness = if active.synced && !active.awaiting_sync {
+								Freshness::Fresh
+							} else {
+								Freshness::Loading
+							};
 							if active.awaiting_sync {
 								members_deadline = Some(Instant::now() + Duration::from_secs(15));
 							}
-							range_only = true;
-							sent_members = false;
-						}
-					}
-					if !same_list {
-						if let Some(old)=active_members.take() {
-							if !old.subscription.thread {
-								retired_lists.retain(|(guild, id, _)| *guild != old.subscription.guild || *id != old.subscription.list_id);
-								if retired_lists.len() == RETIRED_LISTS { retired_lists.remove(0); }
-								retired_lists.push((old.subscription.guild, old.subscription.list_id.clone(), old.wire_list.clone()));
+							emit(Event::Members(active.snapshot(freshness)))?;
+						} else {
+							let mut active = ActiveMembers::new(subscription);
+							if !active.subscription.thread
+								&& let Some(index) = retired_lists.iter().position(|(guild, id, _)| {
+									*guild == active.subscription.guild
+										&& *id == active.subscription.list_id
+								}) {
+								active.wire_list = retired_lists.remove(index).2;
 							}
-							if !matches!(timeout(Duration::from_secs(5),socket.send(subscription_packet(old.subscription.guild,false,None,old.subscription.thread))).await,Ok(Ok(()))) {break;}
+							active_members = Some(active);
+							members_deadline = Some(Instant::now() + Duration::from_secs(15));
 						}
-						members_deadline=None;
-					}
-					if !range_only {
-						member_diagnostics.record("subscription replaced or canceled");
-						sent_members = !subscriptions_open;
 					}
 				}
-				_=tokio::time::sleep_until(members_deadline.unwrap_or(ready_deadline)), if members_deadline.is_some() => {
-					member_diagnostics.record("timeout: resetting stalled member subscription");
-					// Moving the ranges away makes the request that follows a change Discord answers.
-					if let Some(active) = &active_members {
-						let away = if active.subscription.thread { None } else { Some(elsewhere(&active.subscription.ranges)) };
-						let packet = subscription_packet(active.subscription.guild, true, away.as_ref().map(|away| (active.subscription.channel, away.as_slice())), active.subscription.thread);
-						if !matches!(timeout(Duration::from_secs(5), socket.send(packet)).await, Ok(Ok(()))) { break; }
+				_ = tokio::time::sleep_until(member_retry_deadline.unwrap_or(ready_deadline)),
+					if member_retry_deadline.is_some() && subscription_due.is_none() =>
+				{
+					if subscriptions.has_changed().unwrap_or(true) {
+						continue;
 					}
-					let delay = active_members.as_mut().map_or(Duration::from_secs(15), |active| {
+					if let Some(active) = &mut active_members {
+						member_diagnostics.record("timeout: resetting stalled member subscription");
+						let subscription = &active.subscription;
+						// Move the ranges away before sending the final request again.
+						let away = if subscription.thread { None } else { Some(elsewhere(&subscription.ranges)) };
+						let away = subscription_packet(subscription.guild, true, away.as_ref().map(|away| (subscription.channel, away.as_slice())), subscription.thread);
+						let ranges = subscription_packet(subscription.guild, true, Some((subscription.channel, &subscription.ranges)), subscription.thread);
+						if !sends.send(&mut socket, away).await || !sends.send(&mut socket, ranges).await {
+							break;
+						}
 						active.awaiting_sync = true;
 						active.retries = active.retries.saturating_add(1);
-						active.retry_delay()
-					});
-					sent_members = false;
-					members_deadline=Some(Instant::now()+delay);
+						active.clear_presence();
+						members_deadline = Some(Instant::now() + active.retry_delay());
+						emit(Event::Members(active.snapshot(Freshness::Loading)))?;
+					}
 				}
 				_=tokio::time::sleep_until(presence_deadline.unwrap_or(ready_deadline)), if presence_deadline.is_some() => {
 					if let Some(active)=&mut active_members {
-						if subscriptions.has_changed().unwrap_or(true) {active.clear_presence();}
+						if subscription_due.is_some() || subscriptions.has_changed().unwrap_or(true) {active.clear_presence();}
 						else if let Some(event)=active.take_presence() {emit(event)?;}
 					}
 				}
@@ -2171,11 +2293,12 @@ async fn run_session(
 					if heartbeat.tick(Instant::now(), interval).is_err() { break; }
 					// A heartbeat session that lapsed and restarted is announced first.
 					if ready_at.is_some()
+						&& Instant::now() >= background_send_at
 						&& let Some(session) = qos.session()
-						&& !matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(session.into()))).await, Ok(Ok(())))
+						&& !sends.send(&mut socket, Frame::Text(session.into())).await
 					{ break; }
 					let packet = qos.heartbeat(state.sequence);
-					if !matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(packet.into()))).await, Ok(Ok(()))) { break; }
+					if !sends.send(&mut socket, Frame::Text(packet.into())).await { break; }
 				}
 				frame = socket.next() => {
 					site.set(Site::Frame);
@@ -2207,7 +2330,7 @@ async fn run_session(
 								11 => { heartbeat.ack(); probe_deadline = None; }
 								1 => {
 									let packet = qos.heartbeat(state.sequence);
-									if !matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(packet.into()))).await, Ok(Ok(()))) { break; }
+									if !sends.send(&mut socket, Frame::Text(packet.into())).await { break; }
 									heartbeat.sent(Instant::now());
 								}
 								7 => break,
@@ -2222,7 +2345,8 @@ async fn run_session(
 									"READY" => {
 										direct_presence=presence::Pending::default();
 										shared_presence=presence::Pending::shared();
-										active_members=None;members_deadline=None;sent_members = !subscriptions_open;
+										active_members = None; members_deadline = None;
+										subscription_due = subscriptions_open.then(Instant::now);
 										// A new session holds no channel ranges.
 										ranged = RangedGuilds::default();
 										let mut envelope = ready::decode(packet.d.get().as_bytes()).map_err(|_| diagnosed(emit, Failure::ProtocolAt("Gateway login: invalid READY identity or relationships"), ready::diagnose(packet.d.get().as_bytes())))?;
@@ -2337,7 +2461,7 @@ async fn run_session(
 										qos.announced = None;
 										let mut sent = true;
 										for packet in qos.session().into_iter().chain([qos.heartbeat(state.sequence)]) {
-											sent &= matches!(timeout(Duration::from_secs(5), socket.send(Frame::Text(packet.into()))).await, Ok(Ok(())));
+											sent &= sends.send(&mut socket, Frame::Text(packet.into())).await;
 										}
 										if !sent { break; }
 										heartbeat.sent(Instant::now());
@@ -2648,7 +2772,11 @@ async fn run_session(
 							let code = close.map_or(1006, |f| u16::from(f.code));
 							site.set(Site::Close(code));
 							state.close(code)?;
-							report(Report { cause: Site::Close(code).cause(), dispatch: "", code: Some(code), ready: was_ready, recoveries: 0, action: Action::Reconnecting });
+							if code == RATE_LIMIT_CLOSE {
+								rate_limit_wait = Some(rate_limit_cooldown(budget, was_ready, report)?);
+							} else {
+								report(Report { cause: Site::Close(code).cause(), dispatch: "", code: Some(code), ready: was_ready, recoveries: 0, action: Action::Reconnecting });
+							}
 							break;
 						}
 						Some(Ok(Frame::Ping(data))) => { if !matches!(timeout(Duration::from_secs(5), socket.send(Frame::Pong(data))).await, Ok(Ok(()))) { break; } }
@@ -2659,7 +2787,7 @@ async fn run_session(
 				}
 			}
 		}
-		if ready_at.is_none() && !skip_backoff {
+		if ready_at.is_none() && !skip_backoff && rate_limit_wait.is_none() {
 			state.failed();
 		}
 		attempt = next_attempt(attempt, ready_at.map(|ready| ready.elapsed()));
@@ -3709,13 +3837,8 @@ mod tests {
 			assert_eq!(next_attempt(5, None), 6);
 			assert_eq!(next_attempt(6, None), 6);
 			assert_eq!(next_attempt(u32::MAX, None), 6);
-			for code in [4002, 4008] {
-				let mut resume = ResumeState::default();
-				assert!(
-					resume.close(code).is_err(),
-					"rejected traffic must terminate recovery"
-				);
-			}
+			assert!(ResumeState::default().close(4002).is_err());
+			assert_eq!(close_action(RATE_LIMIT_CLOSE), Reconnect::Resume);
 			assert_eq!(close_action(4004), Reconnect::Stop);
 			assert_eq!(close_action(4007), Reconnect::Identify);
 			assert_eq!(close_action(1006), Reconnect::Resume);
@@ -4679,6 +4802,104 @@ mod member_tests {
 		assert!(matches!(socket.next().await, Some(Ok(Frame::Text(_)))));
 		socket.send(Frame::Text(json!({"op":0,"t":"READY","s":1,"d":{"user":{"id":"1","username":"Owner"},"session_id":"synthetic-members","resume_gateway_url":"wss://gateway.discord.gg/","guilds":[],"private_channels":[]}}).to_string().into())).await.unwrap();
 		socket
+	}
+
+	#[tokio::test]
+	async fn subscription_burst_sends_only_the_final_channel_and_ranges() {
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+		let (selection, receive) = watch::channel(None);
+		let final_channel = 210_u64;
+		let synchronized = std::cell::Cell::new(false);
+		let server = async {
+			let mut socket = synthetic_gateway(listener).await;
+			acknowledge(&mut socket, 1).await;
+
+			// Start changing channels on a busy socket. Mandatory heartbeats still go
+			// through even after the discretionary send budget has been consumed.
+			for _ in 0..SendBudget::CAPACITY {
+				acknowledge(&mut socket, 1).await;
+			}
+			tokio::time::pause();
+			for channel in 10..=final_channel {
+				selection
+					.send(Some(MemberSubscription {
+						thread: false,
+						guild: Id(1),
+						channel: Id(channel),
+						request: channel,
+						list_id: "everyone".into(),
+						ranges: vec![[100, 199]],
+					}))
+					.unwrap();
+				tokio::time::advance(Duration::from_millis(1)).await;
+			}
+			tokio::time::advance(SendBudget::REFILL * SendBudget::CAPACITY).await;
+			tokio::time::resume();
+
+			let mut subscriptions = Vec::new();
+			loop {
+				let outgoing = packet(&mut socket).await;
+				match outgoing["op"].as_u64() {
+					Some(40) => send(&mut socket, json!({"op":11,"d":null})).await,
+					Some(41) => {}
+					Some(37) => {
+						let channels = &outgoing["d"]["subscriptions"]["1"]["channels"];
+						subscriptions.push(channels.clone());
+						if channels != &json!({}) {
+							break;
+						}
+					}
+					_ => panic!("unexpected outbound frame"),
+				}
+			}
+			let mut final_ranges = serde_json::Map::new();
+			final_ranges.insert(final_channel.to_string(), json!([[100, 199]]));
+			assert_eq!(subscriptions, [json!({}), Value::Object(final_ranges)]);
+			send(
+				&mut socket,
+				json!({"op":0,"t":"GUILD_MEMBER_LIST_UPDATE","s":2,"d":{
+					"guild_id":"1","id":"everyone","member_count":200,"ops":[{
+						"op":"SYNC","range":[100,199],"items":[{
+							"member":{"user":{"id":"3","username":"Visible"}}
+						}]
+					}]
+				}}),
+			)
+			.await;
+			acknowledge(&mut socket, 2).await;
+			socket
+				.close(Some(CloseFrame {
+					code: CloseCode::from(4004),
+					reason: "synthetic stop".into(),
+				}))
+				.await
+				.unwrap();
+		};
+		let client = run_inner(
+			Arc::new(SessionSecret::from_owner_input("synthetic-member-budget".into()).unwrap()),
+			"wss://gateway.discord.gg/".into(),
+			receive,
+			mpsc::channel(1).1,
+			None,
+			|event| {
+				if let Event::Members(list) = event {
+					assert_eq!(list.channel, Id(final_channel));
+					assert_eq!(list.request, final_channel);
+					assert_eq!(list.ranges, [[100, 199]]);
+					if list.freshness == Freshness::Fresh {
+						synchronized.set(true);
+					}
+				}
+				Ok(())
+			},
+			Some(&endpoint),
+		);
+		let ((), result) = timeout(Duration::from_secs(15), async { tokio::join!(server, client) })
+			.await
+			.unwrap();
+		assert_eq!(result, Err(Failure::Expired));
+		assert!(synchronized.get());
 	}
 
 	/// Owner report: a large server's list loaded once, but after visiting another server it

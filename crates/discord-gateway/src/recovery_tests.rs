@@ -220,6 +220,49 @@ async fn invalid_session_before_hello_identifies_at_original_gateway() {
 		.await;
 }
 
+#[tokio::test]
+async fn rate_limit_closes_resume_until_the_recovery_budget_is_spent() {
+	let gateway = Gateway::new().await;
+	gateway
+		.run_until(
+			async {
+				let mut socket = gateway.identified().await;
+				close(&mut socket, RATE_LIMIT_CLOSE).await;
+				let mut socket = gateway.socket(true, Some(6)).await;
+				send(&mut socket, json!({"op":0,"t":"RESUMED","s":42,"d":{}})).await;
+				acknowledge(&mut socket, 42).await;
+				close(&mut socket, RATE_LIMIT_CLOSE).await;
+
+				// A close before HELLO also pays for a cooldown and retains the cursor.
+				let mut socket = gateway.socket(true, None).await;
+				close(&mut socket, RATE_LIMIT_CLOSE).await;
+				let mut socket = gateway.socket(true, Some(6)).await;
+				close(&mut socket, RATE_LIMIT_CLOSE).await;
+				tokio::select! {
+					() = gateway.finished.notified() => {},
+					_ = gateway.initial.accept() => panic!("exhausted rate-limit budget must not identify"),
+					_ = gateway.resume.accept() => panic!("exhausted rate-limit budget must not resume"),
+				}
+			},
+			RATE_LIMIT_SPENT,
+		)
+		.await;
+	let reports = gateway.reports.lock().unwrap();
+	assert_eq!(
+		reports
+			.iter()
+			.filter(|report| report.code == Some(RATE_LIMIT_CLOSE))
+			.map(|report| (report.action, report.recoveries))
+			.collect::<Vec<_>>(),
+		[
+			(Action::Reconnecting, 1),
+			(Action::Reconnecting, 2),
+			(Action::Reconnecting, 3),
+			(Action::BudgetSpent, 3),
+		]
+	);
+}
+
 /// Moves the client to `sequence` and reads heartbeats until one carries it. This skips
 /// heartbeats queued earlier, such as READY's own, and the client reads any earlier ack
 /// before the next probe can go out.

@@ -46,7 +46,7 @@ impl Search {
 		}
 	}
 
-	pub fn deadline(&self) -> Option<Instant> {
+	pub fn deadline(&self, send_at: Instant) -> Option<Instant> {
 		self.active
 			.iter()
 			.flatten()
@@ -55,13 +55,14 @@ impl Search {
 				self.queued
 					.iter()
 					.any(Option::is_some)
-					.then_some(self.next_send),
+					.then_some(self.next_send.max(send_at)),
 			)
 			.min()
 	}
 	pub fn tick(
 		&mut self,
 		emit: &impl Fn(Event) -> Result<(), Failure>,
+		send_at: Instant,
 	) -> Result<Option<Frame>, Failure> {
 		let now = Instant::now();
 		for active in &mut self.active {
@@ -76,7 +77,7 @@ impl Search {
 				})?;
 			}
 		}
-		if now < self.next_send {
+		if now < self.next_send.max(send_at) {
 			return Ok(None);
 		}
 		let Some(slot) = self.queued.iter().position(Option::is_some) else {
@@ -150,7 +151,7 @@ impl Search {
 pub fn debug_check(request: Request) -> Event {
 	let mut search = Search::default();
 	search.queued[request.slot] = Some(request.clone());
-	let frame = search.tick(&|_| Ok(())).unwrap().unwrap();
+	let frame = search.tick(&|_| Ok(()), Instant::now()).unwrap().unwrap();
 	let packet: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
 	assert_eq!(packet["op"], 8);
 	if request.users.is_empty() {
@@ -179,7 +180,7 @@ pub fn debug_check(request: Request) -> Event {
 	assert!(search.chunk(&serde_json::to_vec(&chunk).unwrap()).is_none());
 	search.next_send = Instant::now();
 	search.queued[request.slot] = Some(request.clone());
-	search.tick(&|_| Ok(())).unwrap();
+	search.tick(&|_| Ok(()), Instant::now()).unwrap();
 	chunk["members"] = serde_json::Value::Array(vec![chunk["members"][0].clone(); LIMIT + 1]);
 	assert!(matches!(
 		search.chunk(&serde_json::to_vec(&chunk).unwrap()),

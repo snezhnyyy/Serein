@@ -3500,12 +3500,18 @@ does not establish the current Electron application's complete behavior.
   unofficial user-API notes describe as an MFA check on a valid token: it stops
   the session as a security challenge and keeps the saved login. Unverified
   against a live account.
-- Gateway 4001–4005 and 4008 stop recovery. Discord permits reconnection for
-  several of these; Serein deliberately requires explicit reconnection so a bad
-  producer cannot repeatedly send invalid or rate-limited payloads. Normal
-  network recovery and 4007/4009 fresh identification remain supported. 4015
-  (unofficial: too many open user-account sessions) stops as well, because each
-  new identify would add another session.
+- Gateway 4001 through 4005 stop recovery. Normal network recovery and 4007/4009
+  fresh identification remain supported. 4015 (unofficial: too many open
+  user-account sessions) stops as well, because each new identify would add
+  another session.
+- Gateway 4008 retries after a 30-, 60- or 120-second cooldown plus jitter. It
+  retains the resume cursor and shares the three-recovery, 30-minute budget
+  with unreadable traffic. Once that budget is spent, recovery stops.
+  On each connection, a 12-token bucket refills one token every 750 ms and
+  accounts for outgoing Gateway events. Identify, Resume and required heartbeats
+  can send even when the bucket is empty. Member subscriptions coalesce rapid
+  selections into the latest requested channel after a 300 ms debounce.
+  The recovery and pacing changes are live-unverified.
 - Voice 4021 (rate limit) and 4022 (call terminated) join 4014 in terminal call
   handling, preventing the desktop automatic rejoin loop.
 - Attachment staging and storage PUT remain single-attempt, with one explicit
