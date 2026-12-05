@@ -1888,6 +1888,7 @@ impl Formatted {
 				};
 				let mut start = 0;
 				let mut edited = edited;
+				let mut previous_baseline = None;
 				// A formatted LTR paragraph is classified once, rather than rescanning
 				// its remaining suffix for every inline style or action.
 				let mut ltr_until = 0;
@@ -2298,6 +2299,7 @@ impl Formatted {
 								render.surface,
 								render.query,
 								render.line,
+								&mut previous_baseline,
 								Some(asset),
 							)
 							.on_hover_text(url)
@@ -2325,6 +2327,7 @@ impl Formatted {
 								render.surface,
 								render.query,
 								render.line,
+								&mut previous_baseline,
 								None,
 							)
 							.on_hover_text(url)
@@ -2352,6 +2355,7 @@ impl Formatted {
 							render.surface,
 							render.query,
 							render.line,
+							&mut previous_baseline,
 							None,
 						);
 					}
@@ -2778,6 +2782,7 @@ impl Formatted {
 		response.widget_info(|| {
 			egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &layout.source)
 		});
+		let mut emoji_height = None;
 		let mut artwork = Vec::new();
 		let mut targets: Vec<(usize, egui::Rect)> = Vec::new();
 		let mut join_target = false;
@@ -2796,12 +2801,34 @@ impl Formatted {
 						*render.revealed |= 1_u32 << region;
 					}
 				} else {
+					let mut artwork_rect = target;
+					if object.image.is_some() || object.custom.is_some() {
+						let line = layout.lines.partition_point(|line| {
+							line.position.y <= cell.rect.center().y
+						});
+						if let Some(line) = line.checked_sub(1).and_then(|i| layout.lines.get(i))
+							&& let Some(row) = line.galley.rows.first()
+						{
+							artwork_rect = Self::inline_emoji_rect(
+								target,
+								Self::text_baseline(row, rect.top() + line.position.y + row.pos.y),
+								*emoji_height.get_or_insert_with(|| Self::inline_emoji_height(ui)),
+							);
+						}
+					}
 					let image = object.custom.map_or_else(
 						|| object.image.clone(),
-						|id| render.images.custom_image(ui.ctx(), id, size, render.demo),
+						|id| {
+							render.images.custom_image(
+								ui.ctx(),
+								id,
+								artwork_rect.width().min(size),
+								render.demo,
+							)
+						},
 					);
 					artwork.push(crate::select::Artwork {
-						rect: target,
+						rect: if image.is_some() { artwork_rect } else { target },
 						image: image.clone(),
 						fallback: object.fallback.clone(),
 					});
@@ -2924,6 +2951,39 @@ impl Formatted {
 			.surface
 			.mapped_run(ui, &response, rect.min, layout, artwork, highlights);
 	}
+	fn inline_emoji_height(ui: &egui::Ui) -> f32 {
+		let font = egui::TextStyle::Body.resolve(ui.style());
+		ui.fonts_mut(|fonts| {
+			fonts
+				.layout_no_wrap("H".into(), font, egui::Color32::WHITE)
+				.mesh_bounds
+				.height()
+		})
+	}
+
+	fn text_baseline(row: &egui::epaint::text::Row, top: f32) -> Option<f32> {
+		row.glyphs
+			.iter()
+			.find(|glyph| !glyph.chr.is_whitespace())
+			.map(|glyph| top + glyph.pos.y)
+	}
+
+	/// Paint a mixed line's emoji at cap height with its bottom on the text baseline.
+	fn inline_emoji_rect(slot: egui::Rect, baseline: Option<f32>, height: f32) -> egui::Rect {
+		let Some(baseline) = baseline else {
+			return slot;
+		};
+		let baseline = baseline.clamp(slot.top(), slot.bottom());
+		let size = slot.width().min(height).min(baseline - slot.top());
+		if size <= 0.0 {
+			return slot;
+		}
+		egui::Rect::from_center_size(
+			egui::pos2(slot.center().x, baseline - size * 0.5),
+			egui::Vec2::splat(size),
+		)
+	}
+
 	/// One galley per run: emoji occupy fixed-width slots inside the text layout, so rows
 	/// holding artwork grow before any text on them is positioned. Separate widgets would
 	/// leave text placed earlier on the row misaligned with text placed after the emoji.
@@ -2939,6 +2999,7 @@ impl Formatted {
 		surface: &mut crate::select::Surface,
 		query: &str,
 		line: Option<f32>,
+		previous_baseline: &mut Option<(f32, f32)>,
 		shared: Option<model::ImageShare>,
 	) -> egui::Response {
 		struct Inline {
@@ -3135,8 +3196,18 @@ impl Formatted {
 			.selectable(false);
 		let (pos, mut galley, mut response) = label.layout_in_ui(ui);
 		let first_row_leading = galley.job.sections.first().map_or(0.0, |s| s.leading_space);
-		let mut slots: Vec<(usize, egui::Rect)> = Vec::new();
+		let last_baseline = if line.is_some() && shared.is_none() && !jumbo {
+			galley.rows.last().and_then(|row| {
+				let top = pos.y + row.pos.y;
+				Self::text_baseline(row, top).map(|baseline| (top, baseline))
+			})
+		} else {
+			None
+		};
+		let mut slots = Vec::new();
 		if !inlines.is_empty() {
+			let emoji_height = (!jumbo && shared.is_none()).then(|| Self::inline_emoji_height(ui));
+			let pixel = ui.ctx().pixels_per_point().recip();
 			let wrap = galley.job.wrap.max_width;
 			// Placeholders use a scaled font squeezed into the artwork line height. Text
 			// may share that line height, but only ever to grow, never to shrink.
@@ -3150,6 +3221,27 @@ impl Formatted {
 					continue;
 				}
 				let row = std::sync::Arc::make_mut(&mut placed.row);
+				let origin = pos + placed.pos.to_vec2();
+				let baseline = emoji_height.and_then(|_| {
+					Self::text_baseline(row, origin.y)
+						.or_else(|| {
+							// Links and other separate runs may already provide text on this row.
+							previous_baseline
+								.as_ref()
+								.filter(|(top, _)| (*top - origin.y).abs() <= pixel)
+								.map(|&(_, baseline)| baseline)
+						})
+						.or_else(|| {
+							// A run can also start with emoji before any text has been laid out.
+							let mut reference = LayoutJob::single_section(
+								"H".into(),
+								Self::format(ui, &Style::default()),
+							);
+							reference.first_row_min_height = row.size.y;
+							let reference = ui.fonts_mut(|fonts| fonts.layout_job(reference));
+							Self::text_baseline(&reference.rows[0], origin.y)
+						})
+				});
 				let mut glyphs = Vec::with_capacity(row.glyphs.len());
 				for glyph in &row.glyphs {
 					if next >= inlines.len() || !is_slot(glyph) {
@@ -3159,13 +3251,13 @@ impl Formatted {
 					let index = next;
 					next += 1;
 					let left = glyph.pos.x;
-					slots.push((
-						index,
-						egui::Rect::from_min_size(
-							pos + placed.pos.to_vec2() + egui::vec2(left, 0.0),
-							egui::vec2(size, row.size.y),
-						),
-					));
+					let slot = egui::Rect::from_min_size(
+						origin + egui::vec2(left, 0.0),
+						egui::vec2(size, row.size.y),
+					);
+					let artwork_rect = emoji_height
+						.map_or(slot, |height| Self::inline_emoji_rect(slot, baseline, height));
+					slots.push((index, slot, artwork_rect));
 					// One hit target: selection endpoints never split a sequence or markup.
 					for chr in inlines[index].text.chars() {
 						let mut slot = *glyph;
@@ -3185,8 +3277,11 @@ impl Formatted {
 				wrap,
 			));
 		}
+		if let Some(last_baseline) = last_baseline {
+			*previous_baseline = Some(last_baseline);
+		}
 		// Resolve artwork only after its slot is positioned inside the viewport.
-		for (index, rect) in &slots {
+		for (index, rect, artwork_rect) in &slots {
 			if !ui.is_rect_visible(*rect) || !rect.intersect(ui.clip_rect()).is_positive() {
 				continue;
 			}
@@ -3196,7 +3291,7 @@ impl Formatted {
 					ui.ctx(),
 					id,
 					crate::emoji::custom_animated(&inline.text),
-					size,
+					artwork_rect.width().min(size),
 					demo,
 				),
 				None => shared
@@ -3218,7 +3313,7 @@ impl Formatted {
 		}
 		let artwork = slots
 			.iter()
-			.map(|(index, rect)| crate::select::Artwork {
+			.map(|(index, _, rect)| crate::select::Artwork {
 				rect: *rect,
 				image: inlines[*index].image.clone(),
 				fallback: None,
@@ -3284,7 +3379,7 @@ impl Formatted {
 			}
 		}
 		if ui.is_rect_visible(response.rect) {
-			for (index, rect) in &slots {
+			for (index, rect, _) in &slots {
 				if !ui.is_rect_visible(*rect) {
 					continue;
 				}
@@ -3336,8 +3431,8 @@ impl Formatted {
 		let slot_at = |point: egui::Pos2| {
 			slots
 				.iter()
-				.find(|(_, rect)| rect.contains(point))
-				.map(|(index, _)| *index)
+				.find(|(_, rect, _)| rect.contains(point))
+				.map(|(index, _, _)| *index)
 		};
 		// Emoji outside links have their own hover card; links keep only the name.
 		if link && let Some(index) = response.hover_pos().and_then(slot_at) {
@@ -6975,6 +7070,50 @@ mod tests {
 			.expect("selected text");
 		output.drop_without_applying_deltas();
 		assert!(copied.starts_with("plain text\n\nlink"), "{copied:?}");
+	}
+
+	#[test]
+	fn inline_emoji_art_meets_the_baseline_across_text_directions_and_runs() {
+		let ctx = egui::Context::default();
+		ctx.set_pixels_per_point(1.95);
+		crate::fonts::install(&ctx);
+		crate::emoji::install(&ctx).unwrap();
+		let atlas = crate::emoji::atlas(&ctx).unwrap().id;
+		for message in [
+			"H 🙂 here",
+			"שלום H 🙂 סוף",
+			"[H](https://example.com) 🙂",
+			"# [H](https://example.com) 🙂",
+			"🙂 [H](https://example.com)",
+		] {
+			let parsed = Formatted::parse(message);
+			let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+				parsed.show(ui, &mut None);
+			});
+			let baseline = output.shapes.iter().find_map(|shape| {
+				let egui::Shape::Text(text) = &shape.shape else {
+					return None;
+				};
+				text.galley.rows.iter().find_map(|row| {
+					row.glyphs
+						.iter()
+						.find(|glyph| glyph.chr == 'H')
+						.map(|glyph| text.pos.y + row.pos.y + glyph.pos.y)
+				})
+			});
+			let artwork = output.shapes.iter().find_map(|shape| match &shape.shape {
+				egui::Shape::Mesh(mesh) if mesh.texture_id == atlas => Some(mesh.calc_bounds()),
+				_ => None,
+			});
+			let art = artwork.expect("painted emoji");
+			let baseline = baseline.expect("painted text");
+			assert!(art.is_positive());
+			assert!(
+				(art.bottom() - baseline).abs() <= output.pixels_per_point.recip(),
+				"{message}: emoji {art:?} should end at the text baseline {baseline}",
+			);
+			output.drop_without_applying_deltas();
+		}
 	}
 
 	#[test]
