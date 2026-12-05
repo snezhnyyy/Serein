@@ -3605,6 +3605,8 @@ impl TimelineView {
 			&& !ui.input(|input| input.is_scrolling())
 			&& ui.ctx().dragged_id().is_none();
 		let output = scroll.show_viewport(ui, |ui, viewport| {
+			// Reuse the member-list lookup for repeated authors in this viewport pass.
+			let mut activity_icons = HashMap::new();
 			ui.spacing_mut().item_spacing.y = 0.0;
 			if welcome && let Some(channel) = state.selected.and_then(|id| state.channel(id)) {
 				channel_welcome(ui, channel, viewport.height() - end_padding);
@@ -4185,6 +4187,22 @@ impl TimelineView {
 								});
 							}
 							let system = message.system_message();
+							let activity_icon = if system.is_none()
+								&& (self.compact_messages || !compact)
+								&& !message.author.webhook
+							{
+								let guild = state
+									.channel(message.channel)
+									.and_then(|channel| channel.guild);
+								let author = message.author.id;
+								*activity_icons.entry((guild, author)).or_insert_with(|| {
+									let (_, _, activities, _) =
+										crate::profiles::presence(state, author, guild);
+									crate::profiles::activity_icon(activities)
+								})
+							} else {
+								None
+							};
 							let server_tag = message
 								.author
 								.primary_guild
@@ -4269,15 +4287,21 @@ impl TimelineView {
 										),
 										|ui| {
 											ui.set_max_width(width);
+											let activity_width = activity_icon.map_or(0.0, |_| {
+												crate::profiles::ACTIVITY_ICON_SIZE
+													+ ui.spacing().item_spacing.x
+											});
 											// The narrow name column keeps the tag only while
 											// the name still gets a readable share of it.
 											let tag_width = |tag: &model::ClanTag| {
 												crate::profiles::server_tag_width(ui, Some(tag))
 													+ ui.spacing().item_spacing.x
 											};
-											let server_tag = server_tag
-												.filter(|tag| width - tag_width(tag) >= 48.0);
-											let trailing = server_tag.map_or(0.0, tag_width);
+											let server_tag = server_tag.filter(|tag| {
+												width - tag_width(tag) - activity_width >= 48.0
+											});
+											let trailing =
+												server_tag.map_or(0.0, tag_width) + activity_width;
 											let author = crate::name_styles::in_row(
 												name_hover == Some(message.id),
 												|| {
@@ -4319,6 +4343,16 @@ impl TimelineView {
 												&message.author,
 											);
 											surface.keep(&author);
+											if let Some(icon) = activity_icon {
+												ui.allocate_ui_with_layout(
+														egui::vec2(
+															crate::profiles::ACTIVITY_ICON_SIZE,
+															author.rect.height(),
+														),
+													egui::Layout::left_to_right(egui::Align::Center),
+														|ui| crate::profiles::inline_activity_icon(ui, icon),
+												);
+											}
 											if let Some(tag) = server_tag {
 												// This header is top-aligned; centre the chip on the name.
 												let tag = ui
@@ -4382,6 +4416,10 @@ impl TimelineView {
 											egui::Layout::left_to_right(egui::Align::Center),
 											|ui| {
 												ui.spacing_mut().item_spacing.x = 8.0;
+												let activity_width = activity_icon.map_or(0.0, |_| {
+															crate::profiles::ACTIVITY_ICON_SIZE
+																+ ui.spacing().item_spacing.x
+												});
 												// The name truncates first; the tag goes when even a short
 												// name, the tag and the time cannot share the row.
 												let time_width = ui
@@ -4400,6 +4438,7 @@ impl TimelineView {
 												let server_tag = server_tag.filter(|tag| {
 													ui.available_width()
 														- tag_width(tag)
+														- activity_width
 														- time_width
 														- 8.0
 														>= 48.0
@@ -4420,7 +4459,7 @@ impl TimelineView {
 																colors.chat,
 															),
 															egui::Sense::click(),
-															48.0 + tag_trailing,
+																			48.0 + tag_trailing + activity_width,
 														)
 													},
 												)
@@ -4448,6 +4487,9 @@ impl TimelineView {
 													&message.author,
 												);
 												surface.keep(&author);
+												if let Some(icon) = activity_icon {
+													crate::profiles::inline_activity_icon(ui, icon);
+												}
 												if let Some(tag) = server_tag {
 													let tag = crate::profiles::server_tag(
 														ui, tag, avatars, state.demo,
