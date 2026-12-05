@@ -2190,6 +2190,7 @@ profile-edit-show-profile-saved = Profile saved
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Reconnect to save your profile.
 # Context: show
+profile-edit-reconnect-to-refresh = Reconnect to refresh your profile.
 profile-edit-show-reload-profile = Reload profile
 # Context: show
 profile-edit-show-save-changes = Save changes

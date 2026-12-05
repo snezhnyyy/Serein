@@ -365,13 +365,11 @@ impl Editor {
 		avatars: &mut Avatars,
 		commands: &mut Vec<Command>,
 	) {
-		if state.own_profile.data.is_none()
-			&& !state.own_profile.loading
-			&& state.own_profile.error.is_none()
-			&& let Some(command) = state.load_own_profile()
-		{
+		if let Some(command) = state.load_own_profile_if_needed() {
 			commands.push(command);
 		}
+		let connected = state.demo
+			|| (state.auth == client_core::auth::AuthState::Authenticated && state.gateway_connected);
 		if self.submitted == Some(state.own_profile.request) && !state.own_profile.saving {
 			self.submitted = None;
 			if state.own_profile.error.is_none()
@@ -395,8 +393,13 @@ impl Editor {
 			loading_line(ui, "profile-edit-show-loading-your-profile", colors.muted);
 		}
 		if let Some(error) = state.own_profile.error {
-			design::notice(ui, design::Level::Error, error);
-			if !state.own_profile.loading
+			design::notice(
+				ui,
+				design::Level::Error,
+				&crate::i18n::translate_if_key(error),
+			);
+			if connected
+				&& !state.own_profile.loading
 				&& !state.own_profile.saving
 				&& design::text_action(
 					ui,
@@ -407,6 +410,12 @@ impl Editor {
 			{
 				commands.push(command);
 			}
+		} else if !connected {
+			design::notice(
+				ui,
+				design::Level::Error,
+				&crate::i18n::translate("profile-edit-reconnect-to-refresh"),
+			);
 		}
 		let Some(profile) = state.own_profile.data.as_ref() else {
 			if state.own_profile.loading {
@@ -423,7 +432,10 @@ impl Editor {
 			.draft
 			.get_or_insert_with(|| Draft::from_profile(profile));
 		let before = draft.clone();
-		let editable = !state.own_profile.loading && !state.own_profile.saving;
+		let editable = connected
+			&& !state.own_profile.reload_required
+			&& !state.own_profile.loading
+			&& !state.own_profile.saving;
 		let mut action = None;
 		let width = ui.available_width();
 		if let Some(form_width) = columns(width) {
@@ -510,7 +522,7 @@ impl Editor {
 			self.saved,
 			changed,
 			changes.valid() && !self.choosing && state.can_save_own_profile(),
-			editable,
+			!state.own_profile.loading && !state.own_profile.saving,
 			state.demo,
 			(
 				"profile-edit-show-saving-profile",
@@ -1790,7 +1802,37 @@ mod tests {
 				);
 				let draft = editor.draft.as_ref().unwrap().clone();
 				assert!(draft.name.contains("Edited"));
+				for event in [client_core::Event::Disconnected, client_core::Event::Resumed] {
+					state.apply(client_core::Envelope {
+						generation: state.generation,
+						event,
+					});
+				}
+				let (reload, _) =
+					frame(&ctx, &mut editor, &mut state, &mut avatars, width, vec![]);
+				let [Command::EditProfile { user, request, changes: None }] = reload.as_slice()
+				else {
+					panic!("expected one profile reload after reconnect")
+				};
+				assert!(
+					frame(&ctx, &mut editor, &mut state, &mut avatars, width, vec![])
+						.0
+						.is_empty()
+				);
+				let mut fresh = state.own_profile.data.clone().unwrap();
+				fresh.pronouns = "they/them".into();
+				state.apply(client_core::Envelope {
+					generation: state.generation,
+					event: client_core::Event::ProfileEdited {
+						user: *user,
+						request: *request,
+						result: Ok(Box::new(fresh)),
+					},
+				});
 				let (_, labels) = frame(&ctx, &mut editor, &mut state, &mut avatars, width, vec![]);
+				let mut draft = draft;
+				draft.pronouns = "they/them".into();
+				assert!(editor.draft.as_ref() == Some(&draft));
 				let save = labels
 					.iter()
 					.find(|(text, _)| text == "Save changes")

@@ -2149,6 +2149,7 @@ profile-edit-show-profile-saved = Profil uložen
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Pro uložení profilu se znovu připojte.
 # Context: show
+profile-edit-reconnect-to-refresh = Pro obnovení profilu se znovu připojte.
 profile-edit-show-reload-profile = Znovu načíst profil
 # Context: show
 profile-edit-show-save-changes = Uložte změny

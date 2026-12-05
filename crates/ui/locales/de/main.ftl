@@ -2139,6 +2139,7 @@ profile-edit-show-profile-saved = Profil gespeichert
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = Stellen Sie die Verbindung erneut her, um Ihr Profil zu speichern.
 # Context: show
+profile-edit-reconnect-to-refresh = Stelle die Verbindung wieder her, um dein Profil zu aktualisieren.
 profile-edit-show-reload-profile = Profil neu laden
 # Context: show
 profile-edit-show-save-changes = Änderungen speichern

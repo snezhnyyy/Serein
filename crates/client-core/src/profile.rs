@@ -134,6 +134,7 @@ pub struct OwnProfile {
 	pub error: Option<&'static str>,
 	pub reload_required: bool,
 	pub request: u64,
+	reload_on_open: bool,
 	user: Option<Id>,
 	generation: u64,
 }
@@ -290,6 +291,19 @@ impl State {
 						.is_some_and(|user| user.id == data.user.id)
 			})
 	}
+	/// The visible editor calls this once per frame. A failed read waits for manual retry.
+	pub fn load_own_profile_if_needed(&mut self) -> Option<Command> {
+		if !self.demo && (self.auth != AuthState::Authenticated || !self.gateway_connected) {
+			return None;
+		}
+		if self.own_profile.reload_on_open
+			|| (self.own_profile.data.is_none() && self.own_profile.error.is_none())
+		{
+			return self.load_own_profile();
+		}
+		None
+	}
+
 	pub fn load_own_profile(&mut self) -> Option<Command> {
 		if self.own_profile.loading || self.own_profile.saving {
 			return None;
@@ -364,14 +378,16 @@ impl State {
 		}
 	}
 	pub(crate) fn interrupt_own_profile(&mut self) {
-		if self.own_profile.loading || self.own_profile.saving || self.own_profile.data.is_some() {
-			self.own_profile.error = Some(if self.own_profile.saving {
-				"Save interrupted; changes may have applied. Reload your profile before saving again"
-			} else if self.own_profile.loading {
-				"Profile loading interrupted; reconnect and reload"
-			} else {
-				"Profile is no longer current; reconnect and reload before saving"
-			});
+		if self.own_profile.saving {
+			self.own_profile.reload_on_open = false;
+			self.own_profile.error = Some(
+				"Save interrupted; changes may have applied. Reload your profile before saving again",
+			);
+		} else if self.own_profile.loading
+			|| (self.own_profile.data.is_some() && self.own_profile.error.is_none())
+		{
+			self.own_profile.reload_on_open = true;
+			self.own_profile.error = Some("profile-edit-reconnect-to-refresh");
 		}
 		self.own_profile.request = self.own_profile.request.wrapping_add(1);
 		self.own_profile.loading = false;
@@ -1475,6 +1491,7 @@ mod tests {
 			});
 			assert!(!state.own_profile.saving && state.own_profile.reload_required);
 			assert_eq!(state.user.as_ref().unwrap().name, "After");
+			assert!(state.load_own_profile_if_needed().is_none());
 			state.logout();
 			assert!(state.own_profile.data.is_none());
 			assert!(state.load_own_profile().is_none());
@@ -1488,12 +1505,17 @@ mod tests {
 				generation: state.generation,
 				event: Event::Disconnected,
 			});
+			assert!(state.load_own_profile_if_needed().is_none());
 			state.apply(Envelope {
 				generation: state.generation,
 				event: Event::Resumed,
 			});
 			assert!(state.own_profile.reload_required && state.own_profile.error.is_some());
 			assert!(!state.can_save_own_profile());
+			assert!(state.load_own_profile_if_needed().is_some());
+			assert!(state.load_own_profile_if_needed().is_none());
+			complete_own(&mut state, Err(Failure::Network));
+			assert!(state.load_own_profile_if_needed().is_none());
 			state.load_own_profile();
 			complete_own(&mut state, Ok(own_data("Before")));
 			let mut message = crate::tests::message(1);

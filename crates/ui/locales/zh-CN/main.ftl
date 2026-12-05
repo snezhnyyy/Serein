@@ -2146,6 +2146,7 @@ profile-edit-show-profile-saved = 个人资料已保存
 # Context: show
 profile-edit-show-reconnect-to-save-your-profile = 请重新连接后保存个人资料。
 # Context: show
+profile-edit-reconnect-to-refresh = 重新连接以刷新你的个人资料。
 profile-edit-show-reload-profile = 重新加载个人资料
 # Context: show
 profile-edit-show-save-changes = 保存变更
