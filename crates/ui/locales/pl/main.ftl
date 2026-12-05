@@ -5439,3 +5439,4 @@ voice-card-connected = Połączenie głosowe nawiązane
 voice-card-connecting = Łączenie…
 voice-card-activities = Aktywności
 voice-card-soundboard = Panel dźwięków
+screen-replacement-expired = Zatrzymywanie poprzedniej transmisji trwało zbyt długo. Rozpocznij udostępnianie ponownie, aby zastosować zmiany.

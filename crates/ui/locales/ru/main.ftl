@@ -5460,3 +5460,4 @@ voice-card-connected = Голосовая связь подключена
 voice-card-connecting = Подключение…
 voice-card-activities = Активности
 voice-card-soundboard = Звуковая панель
+screen-replacement-expired = Предыдущая трансляция завершалась слишком долго. Запустите демонстрацию заново, чтобы применить изменения.

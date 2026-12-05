@@ -5435,3 +5435,4 @@ voice-card-connected = 음성 연결됨
 voice-card-connecting = 연결 중…
 voice-card-activities = 활동
 voice-card-soundboard = 사운드보드
+screen-replacement-expired = 이전 방송을 중지하는 데 시간이 너무 오래 걸렸습니다. 변경 사항을 적용하려면 공유를 다시 시작하세요.

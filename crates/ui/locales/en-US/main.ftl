@@ -5491,3 +5491,4 @@ voice-card-connected = Voice connected
 voice-card-connecting = Connecting…
 voice-card-activities = Activities
 voice-card-soundboard = Soundboard
+screen-replacement-expired = The previous stream took too long to stop. Start sharing again to apply your changes.

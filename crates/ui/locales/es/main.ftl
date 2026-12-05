@@ -5421,3 +5421,4 @@ voice-card-connected = Voz conectada
 voice-card-connecting = Conectando…
 voice-card-activities = Actividades
 voice-card-soundboard = Panel de sonidos
+screen-replacement-expired = La transmisión anterior tardó demasiado en detenerse. Vuelve a compartir para aplicar los cambios.

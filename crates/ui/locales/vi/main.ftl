@@ -5471,3 +5471,4 @@ voice-card-connected = Đã kết nối thoại
 voice-card-connecting = Đang kết nối…
 voice-card-activities = Hoạt động
 voice-card-soundboard = Bảng âm thanh
+screen-replacement-expired = Buổi phát trước mất quá nhiều thời gian để dừng. Hãy bắt đầu chia sẻ lại để áp dụng thay đổi.

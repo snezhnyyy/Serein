@@ -5396,3 +5396,4 @@ voice-card-connected = Ses bağlantısı kuruldu
 voice-card-connecting = Bağlanılıyor…
 voice-card-activities = Etkinlikler
 voice-card-soundboard = Ses paneli
+screen-replacement-expired = Önceki yayının durması çok uzun sürdü. Değişiklikleri uygulamak için paylaşımı yeniden başlat.

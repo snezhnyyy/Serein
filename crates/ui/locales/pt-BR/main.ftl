@@ -5418,3 +5418,4 @@ voice-card-connected = Conectado por voz
 voice-card-connecting = Conectando…
 voice-card-activities = Atividades
 voice-card-soundboard = Painel de sons
+screen-replacement-expired = A transmissão anterior demorou demais para parar. Inicie o compartilhamento novamente para aplicar as mudanças.

@@ -5427,3 +5427,4 @@ voice-card-connected = 語音已連線
 voice-card-connecting = 正在連線…
 voice-card-activities = 活動
 voice-card-soundboard = 音效面板
+screen-replacement-expired = 上一場直播停止耗時太久。請重新開始分享以套用變更。

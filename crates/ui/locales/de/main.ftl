@@ -5418,3 +5418,4 @@ voice-card-connected = Sprachverbindung hergestellt
 voice-card-connecting = Verbindung wird hergestellt…
 voice-card-activities = Aktivitäten
 voice-card-soundboard = Soundboard
+screen-replacement-expired = Das Beenden des vorherigen Streams hat zu lange gedauert. Starte die Freigabe erneut, um die Änderungen zu übernehmen.

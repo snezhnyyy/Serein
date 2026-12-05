@@ -5397,3 +5397,4 @@ voice-card-connected = ボイス接続済み
 voice-card-connecting = 接続中…
 voice-card-activities = アクティビティ
 voice-card-soundboard = サウンドボード
+screen-replacement-expired = 前の配信の停止に時間がかかりすぎました。変更を適用するには画面共有を開始し直してください。

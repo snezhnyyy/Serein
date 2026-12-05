@@ -698,17 +698,24 @@ impl MessagingUi {
 			)
 		});
 		let response = response.on_hover_text_with(|| {
-			let action = if state.demo || call.is_some() {
+			let action = if locked || !viewable {
+				"profiles-in-voice-unavailable"
+			} else if state.demo || call.is_some() {
 				"voice-channel-open-call"
 			} else {
 				"voice-channel-join"
 			};
 			let action = crate::i18n::translate(action);
-			if let Some(elapsed) = elapsed {
-				format!("{} · {action} · {elapsed}", channel.name)
-			} else {
-				format!("{} · {action}", channel.name)
+			let marks = channel_marks::label(access);
+			let mut hint = format!("{} · {action}{marks}", channel.name);
+			if let Some((people, limit)) = occupancy {
+				hint.push_str(&format!(" · {people}/{limit}"));
 			}
+			if let Some(elapsed) = elapsed {
+				hint.push_str(" · ");
+				hint.push_str(&elapsed);
+			}
+			hint
 		});
 		(response, open_chat)
 	}

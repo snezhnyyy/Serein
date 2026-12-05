@@ -79,6 +79,13 @@ struct Closing {
 	/// Gateway is back, since only Discord's stream deletion ends the LIVE state.
 	unsent: bool,
 }
+#[derive(Clone, Copy)]
+struct Replacement {
+	previous: Context,
+	settings: Settings,
+	deadline: Instant,
+}
+
 struct SourceScan {
 	generation: u64,
 	context: Option<(u64, Id, u64)>,
@@ -92,7 +99,7 @@ pub(super) struct Screen {
 	closing: Option<Closing>,
 	retiring: Option<mpsc::Receiver<Result<(), Cow<'static, str>>>>,
 	/// At most one user-confirmed replacement, bound to the stream being retired.
-	replacement: Option<(Context, Settings)>,
+	replacement: Option<Replacement>,
 	source_scan: Option<SourceScan>,
 	command: Option<Command>,
 	sequence: u64,
@@ -425,7 +432,11 @@ impl Screen {
 						&& Some(live.context.call_key()) == call_context
 						&& live.worker.captured()
 					{
-						self.replacement = Some((live.context, settings));
+						self.replacement = Some(Replacement {
+							previous: live.context,
+							settings,
+							deadline: Instant::now() + SIGNAL_TIMEOUT,
+						});
 						self.request_stop("Stopping screen sharing…");
 					} else {
 						ui.screen.discard_pending_settings();
@@ -446,17 +457,27 @@ impl Screen {
 			}
 		}
 
-		if let Some((previous, settings)) = self.replacement {
+		if let Some(replacement) = self.replacement {
+			let Replacement { previous, settings, deadline } = replacement;
 			let next = valid_start_call(call.as_ref(), state, Some(previous.call_key()), settings);
-			if next.is_none() {
+			let now = Instant::now();
+			if next.is_none() || now >= deadline {
 				self.replacement = None;
 				ui.screen.discard_pending_settings();
+				if next.is_some() {
+					self.toast = Some((
+						ui::design::Level::Warning,
+						ui::i18n::translate("screen-replacement-expired").into(),
+					));
+				}
 			} else if self.context().is_none() && self.retiring.is_none() && self.command.is_none()
 				&& let Some(call) = next
 			{
 				self.replacement = None;
 				self.request_start(call, settings);
 				ui.screen.confirm_settings(settings);
+			} else {
+				ctx.request_repaint_after(deadline.saturating_duration_since(now));
 			}
 		}
 
@@ -567,8 +588,6 @@ impl Screen {
 		{
 			if !closing.timed_out && closing.started.elapsed() >= SIGNAL_TIMEOUT {
 				closing.timed_out = true;
-				self.replacement = None;
-				ui.screen.discard_pending_settings();
 				self.status = "Discord did not acknowledge stopping screen share; leave the call before sharing again".into();
 				self.toast = Some((ui::design::Level::Warning, self.status.clone()));
 			}
@@ -797,7 +816,7 @@ mod tests {
 	}
 
 	#[test]
-	fn replacement_waits_for_delete_and_worker_exit_before_starting_again() {
+	fn replacement_waits_for_teardown_and_expires_across_stop_retries() {
 		let runtime = tokio::runtime::Builder::new_current_thread()
 			.enable_all()
 			.build()
@@ -823,44 +842,71 @@ mod tests {
 			cursor: true,
 			audio: false,
 		};
-		let (finished, retiring) = mpsc::channel();
-		let mut screen = Screen {
-			retiring: Some(retiring),
-			replacement: Some((context, settings)),
-			sequence: context.stream_request,
-			..Screen::default()
-		};
-		screen.close(context, "Stopping screen sharing…");
-		let mut ui = ui::MessagingUi::default();
-		ui.screen.context = Some(context.call_key());
 		let identity = Identity::generate();
-		let call = || Some(Call {
-			generation: context.generation,
-			channel,
-			request: context.request,
-			user: Id(1),
-			peer: Some(Id(2)),
-			session: "synthetic-session",
-			identity: identity.clone(),
-		});
-		assert!(matches!(
-			screen.poll(&runtime, &state, &mut ui, &ctx, call()),
-			Some(Command::Voice(voice::Command::StopStream { stream_request: 8, .. }))
-		));
-		screen.observe(&state, &mut Event::Voice(voice::Event::Stream {
-			channel,
-			request: context.request,
-			stream_request: 8,
-			event: screen::Event::Deleted { reason: None },
-		}));
-		assert!(screen.poll(&runtime, &state, &mut ui, &ctx, call()).is_none());
-		assert!(ui.screen.busy && screen.pending.is_none());
-		finished.send(Ok(())).unwrap();
-		assert!(matches!(
-			screen.poll(&runtime, &state, &mut ui, &ctx, call()),
-			Some(Command::Voice(voice::Command::StartStream { stream_request: 9, .. }))
-		));
-		assert_eq!(screen.pending.unwrap().settings.fps, 60);
+		for expired in [false, true] {
+			let (finished, retiring) = mpsc::channel();
+			let mut screen = Screen {
+				retiring: Some(retiring),
+				replacement: Some(Replacement {
+					previous: context,
+					settings,
+					deadline: Instant::now() + SIGNAL_TIMEOUT,
+				}),
+				sequence: context.stream_request,
+				..Screen::default()
+			};
+			screen.close(context, "Stopping screen sharing…");
+			let mut ui = ui::MessagingUi::default();
+			ui.screen.context = Some(context.call_key());
+			let call = || Some(Call {
+				generation: context.generation,
+				channel,
+				request: context.request,
+				user: Id(1),
+				peer: Some(Id(2)),
+				session: "synthetic-session",
+				identity: identity.clone(),
+			});
+			assert!(matches!(
+				screen.poll(&runtime, &state, &mut ui, &ctx, call()),
+				Some(Command::Voice(voice::Command::StopStream { stream_request: 8, .. }))
+			));
+			if expired {
+				for _ in 0..2 {
+					screen.observe(&state, &mut Event::Voice(voice::Event::Stream {
+						channel,
+						request: context.request,
+						stream_request: 8,
+						event: screen::Event::Failed("Synthetic stop refusal"),
+					}));
+					assert!(matches!(
+						screen.poll(&runtime, &state, &mut ui, &ctx, call()),
+						Some(Command::Voice(voice::Command::StopStream { stream_request: 8, .. }))
+					));
+				}
+				// The most recent retry still has time left, but the user's request expired.
+				screen.replacement.as_mut().unwrap().deadline = Instant::now();
+			}
+			screen.observe(&state, &mut Event::Voice(voice::Event::Stream {
+				channel,
+				request: context.request,
+				stream_request: 8,
+				event: screen::Event::Deleted { reason: None },
+			}));
+			assert!(screen.poll(&runtime, &state, &mut ui, &ctx, call()).is_none());
+			assert!(ui.screen.busy && screen.pending.is_none());
+			finished.send(Ok(())).unwrap();
+			let command = screen.poll(&runtime, &state, &mut ui, &ctx, call());
+			if expired {
+				assert!(command.is_none() && screen.pending.is_none());
+			} else {
+				assert!(matches!(
+					command,
+					Some(Command::Voice(voice::Command::StartStream { stream_request: 9, .. }))
+				));
+				assert_eq!(screen.pending.unwrap().settings.fps, 60);
+			}
+		}
 	}
 
 	fn pending(context: Context, settings: Settings) -> Pending {

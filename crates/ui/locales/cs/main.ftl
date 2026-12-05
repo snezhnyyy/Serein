@@ -5443,3 +5443,4 @@ voice-card-connected = Hlasové spojení navázáno
 voice-card-connecting = Připojování…
 voice-card-activities = Aktivity
 voice-card-soundboard = Zvukový panel
+screen-replacement-expired = Ukončení předchozího streamu trvalo příliš dlouho. Změny použijete opětovným spuštěním sdílení.
