@@ -5403,3 +5403,21 @@ timeline-folded-messages-hide =
         [one] Nachricht ausblenden
        *[other] Nachrichten ausblenden
     }
+
+voice-channel-open-call = Anruf öffnen
+voice-channel-join = Sprachkanal beitreten
+screen-your-screen = Dein Bildschirm
+screen-menu-stop = Stream beenden
+screen-menu-change-source = Quelle wechseln
+screen-menu-report = Problem melden
+screen-menu-resolution = Auflösung
+screen-menu-options = Streamoptionen
+screen-menu-unavailable = Für die Bildschirmfreigabe brauchst du einen aktiven Anruf, eine Streamberechtigung und einen unterstützten Computer.
+screen-quality-summary = { $height }p · { $fps } FPS
+voice-card-preview = Sprachvorschau
+voice-card-failed = Anruf fehlgeschlagen
+voice-card-connected = Sprachverbindung hergestellt
+voice-card-connecting = Verbindung wird hergestellt…
+voice-card-activities = Aktivitäten
+voice-card-soundboard = Soundboard
+screen-replacement-expired = Das Beenden des vorherigen Streams hat zu lange gedauert. Starte die Freigabe erneut, um die Änderungen zu übernehmen.

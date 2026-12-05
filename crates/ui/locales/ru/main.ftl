@@ -5445,3 +5445,21 @@ timeline-folded-messages-hide =
         [one] Скрыть сообщение
        *[other] Скрыть сообщения
     }
+
+voice-channel-open-call = Открыть звонок
+voice-channel-join = Войти в голосовой канал
+screen-your-screen = Ваш экран
+screen-menu-stop = Прекратить стрим
+screen-menu-change-source = Изменить источник
+screen-menu-report = Сообщить о проблеме
+screen-menu-resolution = Разрешение
+screen-menu-options = Параметры трансляции
+screen-menu-unavailable = Для демонстрации экрана нужны активный звонок, разрешение на трансляцию и поддерживаемый компьютер.
+screen-quality-summary = { $height }p · { $fps } кадр/с
+voice-card-preview = Предпросмотр звонка
+voice-card-failed = Не удалось подключиться к звонку
+voice-card-connected = Голосовая связь подключена
+voice-card-connecting = Подключение…
+voice-card-activities = Активности
+voice-card-soundboard = Звуковая панель
+screen-replacement-expired = Предыдущая трансляция завершалась слишком долго. Запустите демонстрацию заново, чтобы применить изменения.

@@ -5412,3 +5412,21 @@ timeline-folded-ignored-messages = { $count } 条已忽略的消息
 timeline-folded-messages-show = 显示消息
 # Context: folded_messages
 timeline-folded-messages-hide = 隐藏消息
+
+voice-channel-open-call = 打开通话
+voice-channel-join = 加入语音频道
+screen-your-screen = 你的屏幕
+screen-menu-stop = 停止直播
+screen-menu-change-source = 更改来源
+screen-menu-report = 报告问题
+screen-menu-resolution = 分辨率
+screen-menu-options = 直播选项
+screen-menu-unavailable = 共享屏幕需要使用受支持的电脑、加入通话并拥有直播权限。
+screen-quality-summary = { $height }p · { $fps } 帧/秒
+voice-card-preview = 语音预览
+voice-card-failed = 通话失败
+voice-card-connected = 语音已连接
+voice-card-connecting = 正在连接…
+voice-card-activities = 活动
+voice-card-soundboard = 音效面板
+screen-replacement-expired = 上一场直播停止用时过长。请重新开始分享以应用更改。

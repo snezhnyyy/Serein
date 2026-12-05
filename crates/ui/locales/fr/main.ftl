@@ -5403,3 +5403,21 @@ timeline-folded-messages-hide =
         [one] Masquer le message
        *[other] Masquer les messages
     }
+
+voice-channel-open-call = Ouvrir l’appel
+voice-channel-join = Rejoindre le salon vocal
+screen-your-screen = Votre écran
+screen-menu-stop = Arrêter la diffusion
+screen-menu-change-source = Changer de source
+screen-menu-report = Signaler un problème
+screen-menu-resolution = Résolution
+screen-menu-options = Options de diffusion
+screen-menu-unavailable = Le partage d’écran nécessite un appel actif, l’autorisation de diffuser et un ordinateur compatible.
+screen-quality-summary = { $height }p · { $fps } i/s
+voice-card-preview = Aperçu de l’appel vocal
+voice-card-failed = Échec de l’appel
+voice-card-connected = Connexion vocale établie
+voice-card-connecting = Connexion…
+voice-card-activities = Activités
+voice-card-soundboard = Boîte à sons
+screen-replacement-expired = L’arrêt de la diffusion précédente a pris trop de temps. Relancez le partage pour appliquer vos modifications.

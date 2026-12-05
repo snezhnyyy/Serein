@@ -5381,3 +5381,21 @@ timeline-folded-messages-hide =
         [one] Mesajı gizle
        *[other] Mesajları gizle
     }
+
+voice-channel-open-call = Aramayı aç
+voice-channel-join = Ses kanalına katıl
+screen-your-screen = Ekranın
+screen-menu-stop = Yayını durdur
+screen-menu-change-source = Kaynağı değiştir
+screen-menu-report = Sorun bildir
+screen-menu-resolution = Çözünürlük
+screen-menu-options = Yayın seçenekleri
+screen-menu-unavailable = Ekran paylaşımı için desteklenen bir bilgisayar, etkin bir arama ve yayın izni gerekir.
+screen-quality-summary = { $height }p · { $fps } kare/sn
+voice-card-preview = Ses önizlemesi
+voice-card-failed = Arama başarısız
+voice-card-connected = Ses bağlantısı kuruldu
+voice-card-connecting = Bağlanılıyor…
+voice-card-activities = Etkinlikler
+voice-card-soundboard = Ses paneli
+screen-replacement-expired = Önceki yayının durması çok uzun sürdü. Değişiklikleri uygulamak için paylaşımı yeniden başlat.

@@ -5424,3 +5424,21 @@ timeline-folded-messages-hide =
         [one] Ukryj wiadomość
        *[other] Ukryj wiadomości
     }
+
+voice-channel-open-call = Otwórz rozmowę
+voice-channel-join = Dołącz do kanału głosowego
+screen-your-screen = Twój ekran
+screen-menu-stop = Zakończ transmisję
+screen-menu-change-source = Zmień źródło
+screen-menu-report = Zgłoś problem
+screen-menu-resolution = Rozdzielczość
+screen-menu-options = Opcje transmisji
+screen-menu-unavailable = Udostępnianie ekranu wymaga aktywnej rozmowy, uprawnień do transmisji i obsługiwanego komputera.
+screen-quality-summary = { $height }p · { $fps } kl./s
+voice-card-preview = Podgląd rozmowy
+voice-card-failed = Nie udało się nawiązać połączenia
+voice-card-connected = Połączenie głosowe nawiązane
+voice-card-connecting = Łączenie…
+voice-card-activities = Aktywności
+voice-card-soundboard = Panel dźwięków
+screen-replacement-expired = Zatrzymywanie poprzedniej transmisji trwało zbyt długo. Rozpocznij udostępnianie ponownie, aby zastosować zmiany.

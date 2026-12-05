@@ -5428,3 +5428,21 @@ timeline-folded-messages-hide =
         [one] Skrýt zprávu
        *[other] Skrýt zprávy
     }
+
+voice-channel-open-call = Otevřít hovor
+voice-channel-join = Připojit se k hlasovému kanálu
+screen-your-screen = Vaše obrazovka
+screen-menu-stop = Ukončit stream
+screen-menu-change-source = Změnit zdroj
+screen-menu-report = Nahlásit problém
+screen-menu-resolution = Rozlišení
+screen-menu-options = Možnosti streamu
+screen-menu-unavailable = Sdílení obrazovky vyžaduje aktivní hovor a oprávnění ke streamování na podporovaném počítači.
+screen-quality-summary = { $height }p · { $fps } sn./s
+voice-card-preview = Náhled hovoru
+voice-card-failed = Hovor se nezdařil
+voice-card-connected = Hlasové spojení navázáno
+voice-card-connecting = Připojování…
+voice-card-activities = Aktivity
+voice-card-soundboard = Zvukový panel
+screen-replacement-expired = Ukončení předchozího streamu trvalo příliš dlouho. Změny použijete opětovným spuštěním sdílení.

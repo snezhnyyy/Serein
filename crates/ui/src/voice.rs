@@ -571,7 +571,7 @@ impl MessagingUi {
 				|| focus_before_row == Some(response.id)
 				|| response.has_focus()
 				|| ui.memory(|memory| memory.has_focus(chat_id)));
-		let chat_width = if show_chat { 26.0 } else { 0.0 };
+		let chat_width = if viewable { 26.0 } else { 0.0 };
 		let mut open_chat = false;
 		if show_chat {
 			let button = egui::Rect::from_center_size(
@@ -602,11 +602,10 @@ impl MessagingUi {
 			(people, limit)
 		});
 		let limit_width = if occupancy.is_some() { 56.0 } else { 0.0 };
-		let elapsed_width = if elapsed.is_some() { 64.0 } else { 0.0 };
 		let badge_width = if count > 0 { 34.0 } else { 0.0 };
-		let name_width =
-			(row.width() - 40.0 - limit_width - elapsed_width - badge_width - marks - chat_width)
-				.max(10.0);
+		let name_room = row.width() - 40.0 - limit_width - badge_width - marks - chat_width;
+		let elapsed_width = if elapsed.is_some() && name_room >= 108.0 { 64.0 } else { 0.0 };
+		let name_width = (name_room - elapsed_width).max(1.0);
 		let mut name_job = egui::text::LayoutJob::simple_singleline(
 			channel.name.clone(),
 			egui::FontId::new(
@@ -634,7 +633,7 @@ impl MessagingUi {
 				limit,
 			);
 		}
-		if let Some(elapsed) = &elapsed {
+		if elapsed_width > 0.0 && let Some(elapsed) = &elapsed {
 			ui.painter().text(
 				row.right_center() - egui::vec2(8.0 + marks + chat_width + limit_width, 0.0),
 				egui::Align2::RIGHT_CENTER,
@@ -699,23 +698,24 @@ impl MessagingUi {
 			)
 		});
 		let response = response.on_hover_text_with(|| {
-			format!(
-				"{} · View voice channel{}{}{}{}",
-				channel.name,
-				occupancy.map_or(String::new(), |(people, limit)| format!(
-					" · {people} of {limit} people"
-				)),
-				if locked {
-					format!(
-						" · {}",
-						crate::i18n::translate("profiles-in-voice-unavailable")
-					)
-				} else {
-					String::new()
-				},
-				channel_marks::label(access),
-				if connected { " · Connected" } else { "" }
-			)
+			let action = if locked || !viewable {
+				"profiles-in-voice-unavailable"
+			} else if state.demo || call.is_some() {
+				"voice-channel-open-call"
+			} else {
+				"voice-channel-join"
+			};
+			let action = crate::i18n::translate(action);
+			let marks = channel_marks::label(access);
+			let mut hint = format!("{} · {action}{marks}", channel.name);
+			if let Some((people, limit)) = occupancy {
+				hint.push_str(&format!(" · {people}/{limit}"));
+			}
+			if let Some(elapsed) = elapsed {
+				hint.push_str(" · ");
+				hint.push_str(&elapsed);
+			}
+			hint
 		});
 		(response, open_chat)
 	}
@@ -1545,6 +1545,14 @@ impl MessagingUi {
 		frameless: bool,
 		focused: bool,
 	) -> Option<StageFocus> {
+		if !ui.is_rect_visible(rect) {
+			return None;
+		}
+		let mut tile_ui = ui.new_child(
+			egui::UiBuilder::new().id_salt(("voice-tile", tile.key())).max_rect(rect),
+		);
+		tile_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+		let ui = &mut tile_ui;
 		let has_video = self.tile_has_video(state, channel, tile);
 		let response = ui.interact(
 			rect,
@@ -1555,9 +1563,6 @@ impl MessagingUi {
 				egui::Sense::hover()
 			},
 		);
-		if !ui.is_rect_visible(rect) {
-			return None;
-		}
 		let compact = rect.height() < 132.0;
 		let hint = match tile {
 			Tile::LocalScreen => {
@@ -1667,6 +1672,7 @@ impl MessagingUi {
 	fn screen_tile(&self, ui: &mut egui::Ui, rect: egui::Rect, compact: bool) {
 		if self.screen.preview_paused {
 			Self::paint_paused_preview(ui, rect);
+			tile_live_badge(ui, rect);
 			return;
 		}
 		let content = self
@@ -1677,13 +1683,15 @@ impl MessagingUi {
 				let content = fit_rect(rect, texture.resolution_vec2());
 				ui.put(
 					content,
-					egui::Image::from_texture((texture.id(), content.size())).corner_radius(8),
+					egui::Image::from_texture((texture.id(), content.size())).corner_radius(TILE_RADIUS),
 				);
 				content
 			})
 			.unwrap_or(rect);
+		tile_live_badge(ui, rect);
 		if !compact {
-			name_badge(ui, content, "Your screen", None, self.badge_opacity());
+			let name = crate::i18n::translate("screen-your-screen");
+			name_badge(ui, content, &name, None, self.badge_opacity());
 		}
 	}
 
@@ -1743,12 +1751,12 @@ impl MessagingUi {
 				let content = fit_rect(rect, texture.size);
 				ui.put(
 					content,
-					egui::Image::from_texture((texture.id, content.size())).corner_radius(8),
+					egui::Image::from_texture((texture.id, content.size())).corner_radius(TILE_RADIUS),
 				);
 				content
 			}
 			None => {
-				ui.painter().rect_filled(rect, 8, TILE_FILL);
+				ui.painter().rect_filled(rect, TILE_RADIUS, TILE_FILL);
 				if rect.height() >= 132.0 {
 					let status = stream
 						.map(|stream| stream.status)
@@ -1780,6 +1788,7 @@ impl MessagingUi {
 				self.badge_opacity(),
 			);
 		}
+		tile_live_badge(ui, rect);
 		// Fullscreen has no call bar, so it keeps its own small audio and stop actions.
 		if overlay {
 			self.stream_overlay_controls(ui, content, streamer);
@@ -1878,24 +1887,13 @@ impl MessagingUi {
 		streamer: Id,
 		compact: bool,
 	) -> bool {
-		let colors = design::palette(ui);
-		ui.painter().rect_filled(rect, 8, PILL_FILL);
+		ui.painter().rect_filled(rect, TILE_RADIUS, PILL_FILL);
 		let name = participant_user(state, channel, streamer)
 			.map_or("Participant", |user| user.name.as_str());
-		let (pill, font, margin) = if compact {
-			(egui::vec2(30.0, 15.0), 9.0, 5.0)
-		} else {
-			(egui::vec2(40.0, 20.0), 11.0, 8.0)
-		};
-		let live = egui::Rect::from_min_size(rect.left_top() + egui::Vec2::splat(margin), pill);
-		ui.painter().rect_filled(live, 4, colors.badge_fill());
-		ui.painter().text(
-			live.center(),
-			egui::Align2::CENTER_CENTER,
-			"LIVE",
-			egui::FontId::new(font, design::medium_family(ui.ctx())),
-			egui::Color32::WHITE,
-		);
+		tile_live_badge(ui, rect);
+		if rect.height() >= 104.0 {
+			name_badge(ui, rect, name, None, self.badge_opacity());
+		}
 		let enabled = self.can_watch(state, channel, streamer);
 		if !compact {
 			self.watch_stream_button(ui, rect, name, enabled);
@@ -2045,7 +2043,7 @@ impl MessagingUi {
 			None
 		};
 		if !frameless {
-			ui.painter().rect_filled(rect, 8, TILE_FILL);
+			ui.painter().rect_filled(rect, TILE_RADIUS, TILE_FILL);
 		}
 		if let Some((id, image, mirror)) = video {
 			cover_image(ui, rect, id, image, mirror);
@@ -2057,13 +2055,7 @@ impl MessagingUi {
 				.voice
 				.ringing(entry.channel)
 				.contains(&entry.participant.user);
-		let offset = if compact {
-			0.0
-		} else if frameless {
-			14.0
-		} else {
-			10.0
-		};
+		let offset = if frameless && !compact { 14.0 } else { 0.0 };
 		let avatar_rect = egui::Rect::from_center_size(
 			rect.center() - egui::vec2(0.0, offset),
 			egui::Vec2::splat(avatar_size),
@@ -2120,10 +2112,9 @@ impl MessagingUi {
 			);
 		}
 		if silenced.is_none() && speaking {
-			if video.is_none() && frameless {
+			if video.is_none() {
 				speaking_avatar(ui, &avatar, name);
-			}
-			if !frameless {
+			} else if !frameless {
 				ui.painter().rect_stroke(
 					rect.shrink(1.0),
 					8,
@@ -2156,26 +2147,10 @@ impl MessagingUi {
 		if let Some(user) = user {
 			self.profile.person_click(ui, &avatar, None, user);
 		}
-		// Discord's LIVE pill marks a streamer on every tile size; strip tiles get a small one
-		// so it never covers the avatar.
 		if entry.participant.streaming {
-			let (pill, font) = if compact {
-				(egui::vec2(30.0, 15.0), 9.0)
-			} else {
-				(egui::vec2(40.0, 20.0), 11.0)
-			};
-			let margin = if compact { 5.0 } else { 8.0 };
-			let live = egui::Rect::from_min_size(rect.left_top() + egui::Vec2::splat(margin), pill);
-			ui.painter().rect_filled(live, 4, colors.badge_fill());
-			ui.painter().text(
-				live.center(),
-				egui::Align2::CENTER_CENTER,
-				"LIVE",
-				egui::FontId::new(font, design::medium_family(ui.ctx())),
-				egui::Color32::WHITE,
-			);
+			tile_live_badge(ui, rect);
 		}
-		if compact {
+		if rect.height() < 104.0 || (frameless && compact) {
 			return;
 		}
 		// Name label with the mute glyph: a bottom-left badge on plates, centred under the
@@ -2400,12 +2375,11 @@ impl MessagingUi {
 	}
 
 	pub(super) fn apply_voice_join(&mut self, state: &mut State, commands: &mut Vec<Command>) {
-		if let Some(channel) = self.voice_join.take() {
-			self.request_call(state, channel, false, commands);
-			// A double-clicked row has no disabled button to explain why nothing joined.
-			if let Some(full) = state.call_full(channel) {
-				self.toasts.push(crate::design::Level::Error, full);
-			}
+		if let Some(channel) = self.voice_join.take()
+			&& let Some(guild) = state.channel(channel).and_then(|channel| channel.guild)
+			&& let Err(reason) = self.join_guild_voice(state, guild, channel, commands)
+		{
+			self.toasts.push(crate::design::Level::Error, reason);
 		}
 	}
 
@@ -2474,10 +2448,10 @@ impl MessagingUi {
 		Ok(())
 	}
 
-	/// A profile's Join: a non-ringing join that opens the channel once it starts. When another
+	/// A non-ringing guild join that opens the channel once it starts. When another
 	/// call must be left first, the channel opens only after that switch is confirmed, so
 	/// "Stay in call" leaves the user where they were. A refused join says why and goes nowhere.
-	pub(crate) fn join_from_profile(
+	pub(crate) fn join_guild_voice(
 		&mut self,
 		state: &mut State,
 		guild: Id,
@@ -2511,6 +2485,7 @@ impl MessagingUi {
 	) {
 		if self.server_settings.navigate_away(state) {
 			self.guild = Some(guild);
+			self.voice_chat_open = false;
 			if let Some(command) = state.select(channel) {
 				commands.push(command);
 			}
@@ -3715,32 +3690,25 @@ impl MessagingUi {
 			_ => None,
 		};
 		let bar = ui.max_rect();
-		// A narrow stage sheds secondary controls (view toggles, device chevrons, then
-		// share/more) before shrinking the primary call controls.
-		let actions = 2.0 * 48.0;
-		let media_button =
-			((bar.width() - 2.0 * STAGE_MARGIN - BAR_GAP - HANG_UP) / 3.0).clamp(32.0, 48.0);
-		let media_buttons = 3.0 * media_button;
-		let essential = media_buttons + BAR_GAP + HANG_UP;
+		// Keep the split share control even when the stage is narrowed by chat.
 		let side = [watched.is_some(), focused, screen_focused]
 			.iter()
 			.filter(|shown| **shown)
 			.count() as f32
 			* 44.0;
-		let side_shown = bar.width() - 2.0 * STAGE_MARGIN >= essential + BAR_GAP + side;
+		let room = (bar.width() - 2.0 * STAGE_MARGIN).max(0.0);
+		let side_shown = room >= 384.0 + side;
 		let side = if side_shown { side } else { 0.0 };
-		let room = bar.width() - 2.0 * STAGE_MARGIN - if side > 0.0 { side + BAR_GAP } else { 0.0 };
-		let chevrons = room >= 2.0 * 28.0 + actions + BAR_GAP + essential;
-		let media = media_buttons + if chevrons { 2.0 * 28.0 } else { 0.0 };
-		let actions_shown = room >= media + BAR_GAP + actions + BAR_GAP + HANG_UP;
-		let width = media
-			+ BAR_GAP
-			+ if actions_shown {
-				actions + BAR_GAP
-			} else {
-				0.0
-			}
-			+ HANG_UP;
+		let room = room - if side > 0.0 { side + BAR_GAP } else { 0.0 };
+		let hang_width = (room * 0.25).clamp(34.0, HANG_UP);
+		let media_button =
+			((room - hang_width - 2.0 * BAR_GAP - SHARE_ARROW) / 4.0).clamp(20.0, 48.0);
+		let essential = 4.0 * media_button + SHARE_ARROW + 2.0 * BAR_GAP + hang_width;
+		let chevrons = room >= essential + 56.0;
+		let media = 3.0 * media_button + if chevrons { 56.0 } else { 0.0 };
+		let more_shown = room >= essential + (if chevrons { 56.0 } else { 0.0 }) + 48.0;
+		let actions = media_button + SHARE_ARROW + if more_shown { 48.0 } else { 0.0 };
+		let width = media + actions + 2.0 * BAR_GAP + hang_width;
 		let left = (bar.center().x - width * 0.5)
 			.min(bar.right() - STAGE_MARGIN - side - BAR_GAP - width)
 			.max(bar.left() + STAGE_MARGIN);
@@ -3853,9 +3821,9 @@ impl MessagingUi {
 				self.camera_settings_popup(&camera_settings, state.demo);
 			}
 		});
-		if actions_shown {
-			pill(&mut row, actions, |ui| {
-				self.screen_share_control(ui, state);
+		pill(&mut row, actions, |ui| {
+			self.screen_share_split(ui, state, media_button, false);
+			if more_shown {
 				let more = control(
 					ui,
 					crate::icons::Icon::More,
@@ -3881,12 +3849,12 @@ impl MessagingUi {
 							ui.close();
 						}
 					});
-			});
-		}
+			}
+		});
 		// While a watched share is enlarged, the red action stops watching, as in Discord.
 		let hang_up = {
 			let (rect, response) =
-				row.allocate_exact_size(egui::vec2(HANG_UP, CONTROL_HEIGHT), egui::Sense::click());
+				row.allocate_exact_size(egui::vec2(hang_width, CONTROL_HEIGHT), egui::Sense::click());
 			let enabled = watched.is_some() || !state.demo;
 			let fill = if !enabled {
 				colors.danger.gamma_multiply(0.45)
@@ -4013,68 +3981,75 @@ impl MessagingUi {
 		}
 	}
 
-	fn screen_share_control(&mut self, ui: &mut egui::Ui, state: &State) {
-		let enabled = self.screen.busy
-			|| state.demo
-			|| (self.screen.supported
-				&& state.voice.active.as_ref().is_some_and(|call| {
-					matches!(call.phase, Phase::Connected | Phase::Waiting)
-						&& state.can_stream(call.channel)
-				}));
-		let label = if self.screen.busy {
-			"Stop sharing"
+	fn screen_share_split(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &State,
+		width: f32,
+		panel: bool,
+	) {
+		use crate::icons::Icon;
+
+		let enabled = self.screen.control_enabled(state);
+		let busy = self.screen.busy && enabled;
+		let (icon, label) = if busy {
+			(Icon::StopScreenShare, "screen-menu-stop")
 		} else {
-			"Share your screen"
+			(Icon::ScreenShare, "screen-show-share-your-screen")
 		};
-		let color = if self.screen.busy {
-			egui::Color32::WHITE
+		let hint = if enabled {
+			self.screen.capture_status.unwrap_or(label)
 		} else {
-			STAGE_TEXT
+			"screen-menu-unavailable"
 		};
-		// While sharing, the button sits on a filled accent plate like Discord's live state.
-		let plate = ui.painter().add(egui::Shape::Noop);
-		let response = control(
-			ui,
-			if self.screen.busy {
-				crate::icons::Icon::StopScreenShare
+		ui.scope(|ui| {
+			ui.spacing_mut().item_spacing.x = 0.0;
+			let response = if panel {
+				card_action(ui, width, icon, enabled, busy, label, hint)
 			} else {
-				crate::icons::Icon::ScreenShare
-			},
-			48.0,
-			enabled,
-			color,
-			label,
-			if enabled {
-				self.screen
-					.capture_status
-					.unwrap_or(if self.screen.status.is_empty() {
-						label
-					} else {
-						&*self.screen.status
-					})
-			} else {
-				"Screen sharing requires a connected call and video permission on a supported desktop."
-			},
-		);
-		if self.screen.busy {
-			let accent = design::palette(ui).accent;
-			let fill = if response.hovered() || response.has_focus() {
-				accent.gamma_multiply(1.15)
-			} else {
-				accent
+				let colors = design::palette(ui);
+				control(
+					ui,
+					icon,
+					width,
+					enabled,
+					if busy { colors.positive } else { STAGE_TEXT },
+					label,
+					hint,
+				)
 			};
-			ui.painter().set(
-				plate,
-				egui::Shape::rect_filled(response.rect.shrink(4.0), 8, fill),
-			);
-		}
-		if response.clicked() {
-			self.screen.launch(state);
-		}
+			if response.clicked() {
+				self.screen.launch(state);
+			}
+			let arrow = if panel {
+				card_action(
+					ui, SHARE_ARROW, Icon::ChevronDown, enabled, busy,
+					"screen-menu-options", "screen-menu-options",
+				)
+			} else {
+				control(
+					ui, Icon::ChevronDown, SHARE_ARROW, enabled, STAGE_TEXT,
+					"screen-menu-options", "screen-menu-options",
+				)
+			};
+			self.screen_options_popup(&arrow, state);
+		});
+	}
+
+	fn screen_options_popup(&mut self, trigger: &egui::Response, state: &State) {
+		egui::Popup::menu(trigger)
+			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+			.show(|ui| {
+				self.open_log_folder_requested |= self.screen.menu(ui, state);
+			});
 	}
 
 	fn badge_opacity(&self) -> f32 {
-		1.0 - self.voice_chrome_hidden
+		if self.voice_focus.is_some() {
+			1.0 - self.voice_chrome_hidden
+		} else {
+			1.0
+		}
 	}
 
 	/// The DM call this conversation shows as a stage, if any.
@@ -4349,7 +4324,7 @@ impl MessagingUi {
 	}
 
 	/// Discord's live strip above "Voice Connected" while this device's own share is
-	/// capturing: source, chosen quality and a stop control. Returns whether it drew.
+	/// capturing: source, chosen quality and stream options. Returns whether it drew.
 	pub(super) fn voice_stream_section(&mut self, ui: &mut egui::Ui, state: &State) -> bool {
 		let Some(call) = state
 			.voice
@@ -4365,49 +4340,44 @@ impl MessagingUi {
 		{
 			return false;
 		}
-		let Some(share) = self.screen.started.clone() else {
+		let Some(share) = &self.screen.started else {
 			return false;
 		};
 		let colors = design::palette(ui);
-		let title = share.title.as_deref().unwrap_or("Your screen");
-		let quality = format!("{}p {}FPS", share.height, share.fps);
-		let mut stop = false;
+		let title = share.title.clone().unwrap_or_else(|| crate::i18n::translate("screen-your-screen"));
+		let quality = crate::i18n::translate_args(
+			"screen-quality-summary",
+			&[("height", &share.height.to_string()), ("fps", &share.fps.to_string())],
+		);
 		egui::Frame::new()
-			.inner_margin(egui::Margin::same(8))
+			.inner_margin(egui::Margin::symmetric(8, 6))
 			.show(ui, |ui| {
 				ui.set_width(ui.available_width());
 				ui.horizontal(|ui| {
-					ui.spacing_mut().item_spacing.x = 10.0;
+					ui.spacing_mut().item_spacing.x = 8.0;
 					let (tile, _) =
-						ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
+						ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
 					ui.painter().rect_filled(tile, 8, colors.base);
 					crate::icons::paint(
-						ui.painter(),
-						crate::icons::Icon::ScreenShare,
-						tile.shrink(10.0),
-						colors.text_strong,
+						ui.painter(), crate::icons::Icon::ScreenShare, tile.shrink(8.0), colors.positive,
 					);
 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						stop = crate::icons::button(
-							ui,
-							crate::icons::Icon::StopScreenShare,
-							32.0,
-							"Stop streaming",
-						)
-						.clicked();
+						let options = crate::i18n::translate("screen-menu-options");
+						let trigger = crate::icons::button(ui, crate::icons::Icon::More, 28.0, &options);
+						self.screen_options_popup(&trigger, state);
 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 							ui.vertical(|ui| {
 								ui.spacing_mut().item_spacing.y = 0.0;
 								ui.add(
 									egui::Label::new(
-										design::semibold(ui, title, 15.0).color(colors.text_strong),
+										design::semibold(ui, title, 14.0).color(colors.text_strong),
 									)
 									.truncate()
 									.selectable(false),
 								);
 								ui.add(
 									egui::Label::new(
-										RichText::new(quality).size(12.0).color(colors.accent),
+										RichText::new(quality).size(12.0).color(colors.muted),
 									)
 									.truncate()
 									.selectable(false),
@@ -4417,9 +4387,6 @@ impl MessagingUi {
 					});
 				});
 			});
-		if stop {
-			self.screen.launch(state);
-		}
 		true
 	}
 
@@ -4442,12 +4409,11 @@ impl MessagingUi {
 		let connected = matches!(phase, Phase::Connected | Phase::Waiting);
 		let error = call.error;
 		let reconnecting = call.reconnecting;
-		let reconnecting_title =
-			reconnecting.map(|_| crate::i18n::translate("voice-voice-card-section-reconnecting"));
-		let channel = state
-			.channel(call.channel)
-			.map_or("Direct message", |c| c.name.as_str())
-			.to_owned();
+
+		let channel = state.channel(channel_id).map_or_else(
+			|| crate::i18n::translate("switcher-kind-direct-message"),
+			|channel| channel.name.clone(),
+		);
 		let guild = call
 			.guild
 			.and_then(|id| state.guild(id))
@@ -4456,17 +4422,17 @@ impl MessagingUi {
 			Some(guild) => format!("{channel} / {guild}"),
 			None => channel,
 		};
-		let title = if state.demo && phase != Phase::Failed {
-			"Voice preview"
+		let title = crate::i18n::translate(if state.demo && phase != Phase::Failed {
+			"voice-card-preview"
 		} else if phase == Phase::Failed {
-			"Call failed"
+			"voice-card-failed"
 		} else if connected {
-			"Voice Connected"
-		} else if let Some(title) = &reconnecting_title {
-			title.as_str()
+			"voice-card-connected"
+		} else if reconnecting.is_some() {
+			"voice-voice-card-section-reconnecting"
 		} else {
-			"Connecting…"
-		};
+			"voice-card-connecting"
+		});
 		let color = if phase == Phase::Failed {
 			colors.danger
 		} else if connected || state.demo {
@@ -4495,25 +4461,9 @@ impl MessagingUi {
 				}
 				ui.horizontal(|ui| {
 					ui.spacing_mut().item_spacing.x = 10.0;
-					// Square status tile like Discord's, tinted with the connection colour.
-					let sense = if connected { egui::Sense::click() } else { egui::Sense::hover() };
-					let (tile, connection) = ui.allocate_exact_size(egui::Vec2::splat(40.0), sense);
-					let highlighted = connected && (connection.hovered() || connection.has_focus());
-					ui.painter().rect_filled(tile, 8, if highlighted { colors.hover } else { colors.base });
-					crate::icons::paint(
-						ui.painter(),
-						crate::icons::Icon::InCall,
-						tile.shrink(10.0),
-						color,
-					);
-					if connected {
-						connection.widget_info(|| egui::WidgetInfo::labeled(
-							egui::Role::Button,
-							true,
-							crate::i18n::translate("voice-connection-title"),
-						));
-						self.voice_latency.popup(connection.on_hover_cursor(egui::CursorIcon::PointingHand));
-					}
+					let (tile, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
+					ui.painter().rect_filled(tile, 8, colors.base);
+					crate::icons::paint(ui.painter(), crate::icons::Icon::InCall, tile.shrink(7.0), color);
 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 						ui.spacing_mut().item_spacing.x = 2.0;
 						let leave = ui
@@ -4530,9 +4480,12 @@ impl MessagingUi {
 								)
 							})
 							.inner;
-						if leave.clicked()
-							&& let Some(command) = state.leave_call()
-						{
+						if connected {
+							let label = crate::i18n::translate("voice-connection-title");
+							let signal = crate::icons::button(ui, crate::icons::Icon::ChartBar, 28.0, &label);
+							self.voice_latency.popup(signal);
+						}
+						if leave.clicked() && let Some(command) = state.leave_call() {
 							commands.push(command);
 						}
 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -4540,35 +4493,35 @@ impl MessagingUi {
 								ui.spacing_mut().item_spacing.y = 0.0;
 								ui.add(
 									egui::Label::new(
-										design::semibold(ui, title, 15.0).color(color),
+										design::semibold(ui, &title, 14.0).color(color),
 									)
-									.truncate()
+									.wrap()
 									.selectable(false),
 								);
 								let response = ui.add(
-								    egui::Label::new(
-        								RichText::new(detail).size(12.0).color(colors.muted),
-    								)
-  									.truncate()
-   									.selectable(false)
-   									.sense(egui::Sense::click()),
+									egui::Label::new(
+										RichText::new(&detail).size(12.0).color(colors.muted),
+									)
+										.truncate()
+										.selectable(false)
+										.sense(egui::Sense::click()),
 								);
-
 								if response.clicked() {
-    								self.guild = guild_id;
-
-    								if state.selected != Some(channel_id)
-        								&& let Some(command) = state.select(channel_id)
-    								{
-        								commands.push(command);
-    								}
-
-    									self.navigation_channel = Some(channel_id);
+									if let Some(guild) = guild_id {
+										self.open_voice_channel(state, guild, channel_id, commands);
+									} else {
+										self.guild = None;
+										if let Some(command) = state.select(channel_id) {
+											commands.push(command);
+										}
+									}
 								}
-
 								response
-   									.on_hover_cursor(egui::CursorIcon::PointingHand)
-    								.on_hover_text("Switch to this voice channel");
+									.on_hover_cursor(egui::CursorIcon::PointingHand)
+									.on_hover_text_with(|| {
+										let action = crate::i18n::translate("voice-channel-open-call");
+										format!("{detail}\n{action}")
+									});
 							});
 						});
 					});
@@ -4589,113 +4542,49 @@ impl MessagingUi {
 				let can_camera = self.voice_camera_available
 					&& state.can_camera(channel_id)
 					&& matches!(phase, Phase::Connected | Phase::Waiting);
-				let can_share = self.screen.busy
-					|| state.demo || (self.screen.supported
-					&& matches!(phase, Phase::Connected | Phase::Waiting)
-					&& state.can_stream(channel_id));
-				let processing = !state.demo && self.voice_available;
 				let mut camera_clicked = false;
-				let mut share_clicked = false;
 				ui.horizontal(|ui| {
-					ui.spacing_mut().item_spacing.x = 8.0;
-					let width = ((ui.available_width() - 3.0 * 8.0 - 24.0) / 3.0).max(24.0);
-					camera_clicked = card_action(
-						ui,
-						width,
-						if camera {
-							crate::icons::Icon::Video
-						} else {
-							crate::icons::Icon::VideoSlash
-						},
-						controls && (camera || can_camera),
-						camera,
-						if camera {
-							"Turn off camera"
-						} else {
-							"Turn on camera"
-						},
-						if camera {
-							"Stop sharing your camera"
-						} else if state.demo {
-							"Camera is off in the offline preview"
-						} else if !self.voice_camera_available {
-							"Camera requires H264 support from the voice server"
-						} else if !state.can_camera(channel_id) {
-							"Camera is unavailable with current channel permissions"
-						} else {
-							"Share your selected camera with this call"
-						},
-					)
-					.clicked();
-					let camera_settings = crate::icons::button(
-						ui,
-						crate::icons::Icon::ChevronDown,
-						24.0,
-						&crate::i18n::translate("voice-voice-card-section-camera-settings"),
-					);
-					self.camera_settings_popup(&camera_settings, state.demo);
-					share_clicked = card_action(
-						ui,
-						width,
-						if self.screen.busy {
-							crate::icons::Icon::StopScreenShare
-						} else {
-							crate::icons::Icon::ScreenShare
-						},
-						can_share,
-						self.screen.busy,
-						if self.screen.busy {
-							"Stop sharing"
-						} else {
-							"Share your screen"
-						},
-						if can_share {
-							if let Some(status) = self.screen.capture_status {
-								status
-							} else if self.screen.busy {
-								"Stop sharing your screen"
+					ui.spacing_mut().item_spacing.x = 6.0;
+					let width = ((ui.available_width() - 3.0 * 6.0) / 4.0).floor();
+					ui.scope(|ui| {
+						ui.spacing_mut().item_spacing.x = 0.0;
+						camera_clicked = card_action(
+							ui,
+							width - SHARE_ARROW,
+							if camera { crate::icons::Icon::Video } else { crate::icons::Icon::VideoSlash },
+							controls && (camera || can_camera),
+							camera,
+							if camera { "Turn off camera" } else { "Turn on camera" },
+							if camera {
+								"Stop sharing your camera"
+							} else if state.demo {
+								"Camera is off in the offline preview"
+							} else if !self.voice_camera_available {
+								"Camera requires H264 support from the voice server"
+							} else if !state.can_camera(channel_id) {
+								"Camera is unavailable with current channel permissions"
 							} else {
-								"Share a screen or window"
-							}
-						} else {
-							"Screen sharing requires a connected call and video permission on a supported desktop."
-						},
-					)
-					.clicked();
-					if card_action(
-						ui,
-						width,
-						crate::icons::Icon::Soundboard,
-						processing,
-						self.voice_processing.effective().suppression != NoiseSuppression::Off,
-						if self.voice_processing.effective().suppression != NoiseSuppression::Off {
-							"Turn off noise suppression"
-						} else {
-							"Turn on noise suppression"
-						},
-						if processing {
-							"Noise suppression reduces keyboard noise, breathing and fans locally."
-						} else {
-							"Noise suppression is unavailable in this build or preview."
-						},
-					)
-					.clicked()
-					{
-						let enabled =
-							self.voice_processing.effective().suppression != NoiseSuppression::Off;
-						self.voice_processing.edit().suppression = if enabled {
-							NoiseSuppression::Off
-						} else {
-							NoiseSuppression::default()
-						};
+								"Share your selected camera with this call"
+							},
+						)
+						.clicked();
+						let settings = card_action(
+							ui, SHARE_ARROW, crate::icons::Icon::ChevronDown, true, false,
+							"voice-voice-card-section-camera-settings", "voice-voice-card-section-camera-settings",
+						);
+						self.camera_settings_popup(&settings, state.demo);
+					});
+					self.screen_share_split(ui, state, width - SHARE_ARROW, true);
+					for (icon, label) in [
+						(crate::icons::Icon::Activities, "voice-card-activities"),
+						(crate::icons::Icon::Soundboard, "voice-card-soundboard"),
+					] {
+						card_action(ui, width, icon, false, false, label, label);
 					}
 				});
 				if camera_clicked && let Some(command) = state.set_call_camera(!camera) {
 					self.voice_camera_status = "";
 					commands.push(command);
-				}
-				if share_clicked {
-					self.screen.launch(state);
 				}
 			});
 		if connected && ui.is_rect_visible(ui.max_rect()) {
@@ -4741,14 +4630,16 @@ fn card_action(
 	let hint = crate::i18n::translate_if_key(hint);
 	let colors = design::palette(ui);
 	let (rect, response) = ui.allocate_exact_size(
-		egui::vec2(width, 40.0),
+		egui::vec2(width, 34.0),
 		if enabled {
 			egui::Sense::click()
 		} else {
 			egui::Sense::hover()
 		},
 	);
-	let fill = if enabled && (response.hovered() || response.has_focus()) {
+	let fill = if enabled && response.is_pointer_button_down_on() {
+		colors.selected.gamma_multiply(0.8)
+	} else if enabled && (response.hovered() || response.has_focus()) {
 		colors.selected
 	} else {
 		colors.hover
@@ -4757,14 +4648,15 @@ fn card_action(
 	let color = if !enabled {
 		colors.muted.gamma_multiply(0.5)
 	} else if active {
-		colors.accent
+		colors.positive
 	} else {
 		colors.text_strong
 	};
+	let glyph = if width <= SHARE_ARROW { 13.0 } else { 20.0 };
 	crate::icons::paint(
 		ui.painter(),
 		icon,
-		egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(20.0)),
+		egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(glyph)),
 		color,
 	);
 	response
@@ -4772,14 +4664,15 @@ fn card_action(
 	response.on_hover_text(hint)
 }
 
-/// Discord's call stage is black in every appearance; pills and tiles sit on it in fixed greys.
-const STAGE_FILL: egui::Color32 = egui::Color32::BLACK;
-const TILE_FILL: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2d, 0x31);
-const PILL_FILL: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1f, 0x22);
+/// A low-contrast stage for video with Serein's blue-grey surfaces.
+const STAGE_FILL: egui::Color32 = egui::Color32::from_rgb(0x12, 0x15, 0x1a);
+const TILE_FILL: egui::Color32 = egui::Color32::from_rgb(0x27, 0x2d, 0x38);
+const PILL_FILL: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x22, 0x2b);
 const STAGE_TEXT: egui::Color32 = egui::Color32::from_rgb(0xdb, 0xde, 0xe1);
 const STAGE_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x9b, 0xa1);
 const STAGE_MARGIN: f32 = 16.0;
-const TILE_GAP: f32 = 8.0;
+const TILE_GAP: f32 = 10.0;
+const TILE_RADIUS: u8 = 10;
 /// Frameless DM tile height and the horizontal room beside each avatar for its name.
 const FRAMELESS_HEIGHT: f32 = 132.0;
 const FRAMELESS_MARGIN: f32 = 20.0;
@@ -4790,6 +4683,7 @@ const MIN_FOCUS: f32 = 80.0;
 const CONTROL_HEIGHT: f32 = 48.0;
 const HANG_UP: f32 = 64.0;
 const BAR_GAP: f32 = 12.0;
+const SHARE_ARROW: f32 = 22.0;
 
 /// Green ring like Discord's speaking indicator; the accessible label still names the state.
 /// Which stage tile is enlarged; cleared automatically when it stops showing video.
@@ -4825,14 +4719,13 @@ impl Tile<'_> {
 
 /// Avatar diameter for a stage tile, never larger than the tile itself.
 fn tile_avatar(size: egui::Vec2, frameless: bool) -> f32 {
-	let avatar = if size.y < 132.0 {
-		(size.y * 0.5).clamp(28.0, 48.0)
-	} else if frameless {
-		(size.y * 0.58).clamp(56.0, 112.0)
+	let avatar = if frameless {
+		(size.y * 0.6).min(88.0)
 	} else {
-		(size.y * 0.42).clamp(48.0, 128.0)
+		// The remaining space keeps the ring and name chip clear of the face.
+		(size.y * 0.5).min(88.0)
 	};
-	avatar.min(size.x - 8.0).min(size.y - 8.0).max(12.0)
+	avatar.min(size.x - 12.0).min(size.y - 12.0).max(12.0)
 }
 
 /// Frameless DM avatars: Discord-tight columns (avatar plus a small name margin), wrapping
@@ -4908,8 +4801,29 @@ fn cover_image(
 		rect,
 		egui::Image::from_texture((id, rect.size()))
 			.uv(uv)
-			.corner_radius(8),
+			.corner_radius(TILE_RADIUS),
 	);
+}
+
+fn tile_live_badge(ui: &egui::Ui, tile: egui::Rect) {
+	let compact = tile.height() < 132.0;
+	let (font, margin, height) = if compact { (9.0, 5.0, 15.0) } else { (11.0, 8.0, 20.0) };
+	let text = ui.painter().layout_no_wrap(
+		crate::i18n::translate("voice-live-badge-live"),
+		egui::FontId::new(font, design::medium_family(ui.ctx())),
+		egui::Color32::WHITE,
+	);
+	let width = text.size().x + 10.0;
+	if tile.width() < width + 2.0 * margin || tile.height() < height + 2.0 * margin {
+		return;
+	}
+	let badge = egui::Rect::from_min_size(
+		tile.left_top() + egui::Vec2::splat(margin),
+		egui::vec2(width, height),
+	);
+	ui.painter().rect_filled(badge, 4, design::palette(ui).badge_fill());
+	let origin = badge.center() - text.size() * 0.5;
+	ui.painter().galley(origin, text, egui::Color32::WHITE);
 }
 
 /// Bottom-left translucent name plate, optionally with the mute glyph.
@@ -4925,17 +4839,29 @@ fn name_badge(
 	}
 	let mut painter = ui.painter().clone();
 	painter.multiply_opacity(opacity);
-	let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
+	let (margin, height, font_size) = if rect.height() < 132.0 {
+		(6.0, 18.0, 11.0)
+	} else {
+		(8.0, 24.0, 13.0)
+	};
+	if rect.height() < height + 2.0 * margin {
+		return;
+	}
+	let font = egui::FontId::new(font_size, design::medium_family(ui.ctx()));
 	let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
 	// One line, truncated with an ellipsis; the tile hover text carries the full name.
+	let available = rect.width() - 32.0 - icon_width;
+	if available < 16.0 {
+		return;
+	}
 	let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, STAGE_TEXT);
-	job.wrap.max_width = (rect.width() * 0.6 - icon_width).max(20.0);
+	job.wrap.max_width = (rect.width() * 0.6).min(available);
 	job.wrap.max_rows = 1;
 	job.wrap.break_anywhere = true;
 	let galley = ui.painter().layout_job(job);
 	let badge = egui::Rect::from_min_size(
-		rect.left_bottom() + egui::vec2(8.0, -8.0 - 24.0),
-		egui::vec2(galley.size().x + 16.0 + icon_width, 24.0),
+		rect.left_bottom() + egui::vec2(margin, -margin - height),
+		egui::vec2(galley.size().x + 16.0 + icon_width, height),
 	);
 	painter.rect_filled(badge, 6, egui::Color32::from_black_alpha(160));
 	painter.galley(
@@ -5671,13 +5597,13 @@ mod tests {
 				member: None,
 			}));
 		assert_eq!(
-			view.join_from_profile(&mut state, Id(10), Id(25), &mut commands),
+			view.join_guild_voice(&mut state, Id(10), Id(25), &mut commands),
 			Err(client_core::voice::CALL_FULL.to_owned())
 		);
 		assert!(view.voice_switch.is_none() && commands.is_empty());
 		assert!(state.voice.active.is_some(), "the live call is kept");
 		state.voice.roster.truncate(base);
-		view.join_from_profile(&mut state, Id(10), Id(25), &mut commands)
+		view.join_guild_voice(&mut state, Id(10), Id(25), &mut commands)
 			.unwrap();
 		assert!(commands.is_empty(), "the live call asks first");
 		assert_eq!(state.selected, before, "nothing opens before the switch");
@@ -6646,7 +6572,7 @@ mod tests {
 	}
 
 	#[test]
-	fn guild_voice_requires_explicit_keyboard_join_and_demo_never_emits_media() {
+	fn navigating_to_voice_without_the_sidebar_keeps_the_keyboard_join_and_demo_is_inert() {
 		let mut state = test_support::demo_state();
 		state.demo = false;
 		assert!(matches!(

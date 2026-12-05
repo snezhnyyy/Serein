@@ -1056,7 +1056,6 @@ impl MessagingUi {
 											self.toasts.push(design::Level::Error, reason);
 										} else {
 											self.voice_join = Some(channel.id);
-											selected = Some(channel.id);
 										}
 									}
 								} else if let Some(source) =
@@ -1110,10 +1109,14 @@ impl MessagingUi {
 									self.focus_switched_composer = true;
 									selected = Some(channel.id);
 								} else if response.clicked() {
-									selected = Some(channel.id);
-								}
-								if !open_chat && response.double_clicked() {
-									self.voice_join = Some(channel.id);
+									if state.demo
+										|| state.voice.active.as_ref().is_some_and(|call| call.channel == channel.id)
+									{
+										self.voice_chat_open = false;
+										selected = Some(channel.id);
+									} else {
+										self.voice_join = Some(channel.id);
+									}
 								}
 								paint_shelf_rule(
 									ui,
@@ -3267,7 +3270,7 @@ mod tests {
 	}
 
 	#[test]
-	fn double_clicking_voice_row_joins_through_call_request() {
+	fn clicking_voice_row_joins_or_opens_the_current_call_without_joining_twice() {
 		fn walk(shape: &egui::Shape, rows: &mut BTreeMap<String, egui::Pos2>) {
 			match shape {
 				egui::Shape::Text(text) => {
@@ -3373,71 +3376,62 @@ mod tests {
 			assert!(commands.is_empty() && view.voice_switch.is_none());
 		}
 		assert!(view.voice_chat_open);
-		let mut click = |view: &mut MessagingUi, state: &mut State, name: &str, times| {
-			// Separate scenarios fall outside egui's double-click window.
+		let mut click = |view: &mut MessagingUi, state: &mut State, name: &str| {
 			let (_, _, rows) = frame(view, state, 1.0, vec![]);
 			let pos = rows[name];
 			frame(view, state, 0.05, vec![egui::Event::PointerMoved(pos)]);
 			let mut picked = None;
 			let mut commands = Vec::new();
-			for _ in 0..times {
-				for pressed in [true, false] {
-					let (row, sent, _) = frame(
-						view,
-						state,
-						0.05,
-						vec![egui::Event::PointerButton {
-							pos,
-							button: egui::PointerButton::Primary,
-							pressed,
-							modifiers: egui::Modifiers::NONE,
-						}],
-					);
-					picked = row.or(picked);
-					commands.extend(sent);
-				}
+			for pressed in [true, false] {
+				let (row, sent, _) = frame(
+					view,
+					state,
+					0.05,
+					vec![egui::Event::PointerButton {
+						pos,
+						button: egui::PointerButton::Primary,
+						pressed,
+						modifiers: egui::Modifiers::NONE,
+					}],
+				);
+				picked = row.or(picked);
+				commands.extend(sent);
 			}
 			(picked, commands)
 		};
 
-		// A single click opens the channel without touching the call.
-		let (picked, commands) = click(&mut view, &mut state, "Quiet room", 1);
-		assert_eq!(picked, Some(Id(37)));
-		assert!(commands.is_empty() && view.voice_switch.is_none());
-
-		// From another call, a double-click still waits for the switch confirmation.
-		let (picked, commands) = click(&mut view, &mut state, "Quiet room", 2);
-		assert_eq!(picked, Some(Id(37)));
+		// Switching continues to wait for confirmation without navigating away.
+		let (picked, commands) = click(&mut view, &mut state, "Quiet room");
+		assert_eq!(picked, None);
 		assert!(commands.is_empty() && view.voice_switch.is_some());
+		assert!(view.voice_chat_open);
 		view.voice_switch = None;
 
-		// A full room refuses before any switch would leave the current call.
 		limit(&mut state, Some(2));
-		let (_, commands) = click(&mut view, &mut state, "Quiet room", 2);
+		let (_, commands) = click(&mut view, &mut state, "Quiet room");
 		assert!(commands.is_empty() && view.voice_switch.is_none());
 		limit(&mut state, None);
 
-		// Double-clicking the current call's channel is a no-op.
-		let (_, commands) = click(&mut view, &mut state, "Room 3,5", 2);
+		let (picked, commands) = click(&mut view, &mut state, "Room 3,5");
+		assert_eq!(picked, state.voice.active.as_ref().map(|call| call.channel));
+		assert!(!view.voice_chat_open);
 		assert!(commands.is_empty() && view.voice_switch.is_none());
 
-		// Unavailable voice never joins.
 		view.voice_available = false;
 		state.voice.active = None;
-		let (_, commands) = click(&mut view, &mut state, "Quiet room", 2);
+		let (_, commands) = click(&mut view, &mut state, "Quiet room");
 		assert!(commands.is_empty() && view.voice_switch.is_none());
 
 		view.voice_available = true;
-		let (_, commands) = click(&mut view, &mut state, "Quiet room", 2);
-		assert!(matches!(
-			commands.as_slice(),
-			[client_core::Command::Voice(
-				client_core::voice::Command::Join {
-					channel: Id(37),
-					ring: false,
-					..
-				}
-			)]
-		));
+		let (_, commands) = click(&mut view, &mut state, "Quiet room");
+		assert_eq!(state.selected, Some(Id(37)));
+		assert!(commands.iter().any(|command| matches!(
+			command,
+			client_core::Command::Voice(client_core::voice::Command::Join {
+				channel: Id(37),
+				ring: false,
+				..
+			})
+		)));
 	}
 }

@@ -5406,3 +5406,21 @@ timeline-folded-messages-hide =
         [one] Ocultar mensaje
        *[other] Ocultar mensajes
     }
+
+voice-channel-open-call = Abrir llamada
+voice-channel-join = Unirse al canal de voz
+screen-your-screen = Tu pantalla
+screen-menu-stop = Detener transmisión
+screen-menu-change-source = Cambiar fuente
+screen-menu-report = Informar de un problema
+screen-menu-resolution = Resolución
+screen-menu-options = Opciones de transmisión
+screen-menu-unavailable = Para compartir la pantalla necesitas una llamada activa, permiso para transmitir y un equipo compatible.
+screen-quality-summary = { $height }p · { $fps } fps
+voice-card-preview = Vista previa de la llamada
+voice-card-failed = La llamada ha fallado
+voice-card-connected = Voz conectada
+voice-card-connecting = Conectando…
+voice-card-activities = Actividades
+voice-card-soundboard = Panel de sonidos
+screen-replacement-expired = La transmisión anterior tardó demasiado en detenerse. Vuelve a compartir para aplicar los cambios.

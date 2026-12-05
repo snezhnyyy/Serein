@@ -640,7 +640,7 @@ pub struct MessagingUi {
 	stream_preview_hover: Option<((Id, Id, Id), egui::Rect)>,
 	stream_preview_request: Option<(Id, Id, Id)>,
 	stream_preview_watch: Option<(Id, Id)>,
-	/// Guild voice channel double-clicked in the channel list, joined after selection applies.
+	/// Voice join requested from the channel list, applied after rendering the rows.
 	voice_join: Option<Id>,
 	/// The interface a granted plugin last asked to show in place of the main panes.
 	plugin_interface: Option<std::sync::Arc<interface_ui::PluginInterface>>,
@@ -5402,7 +5402,7 @@ impl MessagingUi {
 				}
 			}
 			profiles::Action::JoinVoice { guild, channel } => {
-				match self.join_from_profile(state, guild, channel, commands) {
+				match self.join_guild_voice(state, guild, channel, commands) {
 					Ok(()) => self.profile.close(),
 					// The card stays open beside the reason.
 					Err(reason) => self.toasts.push(design::Level::Error, reason),
@@ -11440,7 +11440,7 @@ mod composer_tests {
 		assert!(view.profile.open_user().is_some());
 		// Asking again still says why, although the status line already holds that reason.
 		assert_eq!(
-			view.join_from_profile(&mut state, Id(10), Id(25), &mut commands),
+			view.join_guild_voice(&mut state, Id(10), Id(25), &mut commands),
 			Err(client_core::voice::CALL_FULL.to_owned())
 		);
 		state.voice.roster.truncate(3);

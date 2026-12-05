@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 pub enum Request {
 	Start(Settings),
+	Replace(Settings),
 	Stop,
 }
 
@@ -21,6 +22,35 @@ pub(crate) struct LiveShare {
 	pub title: Option<String>,
 	pub height: u32,
 	pub fps: u32,
+}
+
+#[derive(Clone)]
+struct ShareOptions {
+	source: Source,
+	resolution: Resolution,
+	fps: u32,
+	cursor: bool,
+	audio: bool,
+}
+
+impl ShareOptions {
+	fn settings(&self) -> Option<Settings> {
+		let (width, height) = picture(
+			self.resolution,
+			self.source.width,
+			self.source.height,
+			self.source.id.sized_after_pick(),
+		)?;
+		let settings = Settings {
+			source: self.source.id,
+			width,
+			height,
+			fps: self.fps,
+			cursor: self.cursor,
+			audio: self.audio,
+		};
+		settings.valid().then_some(settings)
+	}
 }
 
 pub struct ScreenUi {
@@ -35,10 +65,14 @@ pub struct ScreenUi {
 	pub sharing: bool,
 	/// Kept apart from the dialog so later picker changes do not relabel a running share.
 	pub(crate) started: Option<LiveShare>,
+	active_options: Option<ShareOptions>,
+	pending_options: Option<ShareOptions>,
+	replacing: bool,
 	/// Owned when it carries a run-time detail such as a Windows error code.
 	pub status: Cow<'static, str>,
 	pub capture_status: Option<&'static str>,
 	pub supported: bool,
+	pub audio_supported: bool,
 	pub preview: Option<egui::TextureHandle>,
 	/// The share is running and the local picture is intentionally not updating.
 	pub preview_paused: bool,
@@ -61,9 +95,13 @@ impl Default for ScreenUi {
 			busy: false,
 			sharing: false,
 			started: None,
+			active_options: None,
+			pending_options: None,
+			replacing: false,
 			status: Cow::Borrowed(""),
 			capture_status: None,
 			supported: false,
+			audio_supported: false,
 			preview: None,
 			preview_paused: false,
 			resolution: Resolution::Source,
@@ -76,17 +114,53 @@ impl Default for ScreenUi {
 }
 impl ScreenUi {
 	pub(crate) fn launch(&mut self, state: &State) {
+		if self.busy {
+			if self.matches_call(state) {
+				self.open = false;
+				self.request = Some(Request::Stop);
+			}
+		} else {
+			self.open_picker(state, false);
+		}
+	}
+
+	fn matches_call(&self, state: &State) -> bool {
+		state.voice.active.as_ref().is_some_and(|call| {
+			self.context == Some((state.generation, call.channel, call.request))
+		})
+	}
+
+	fn can_start(&self, state: &State) -> bool {
+		!state.demo && self.supported && state.voice.active.as_ref().is_some_and(|call| {
+			matches!(call.phase, Phase::Connected | Phase::Waiting) && state.can_stream(call.channel)
+		})
+	}
+
+	pub(crate) fn control_enabled(&self, state: &State) -> bool {
+		if self.busy {
+			self.matches_call(state)
+		} else {
+			state.demo || self.can_start(state)
+		}
+	}
+
+	fn open_picker(&mut self, state: &State, replacing: bool) {
 		let Some(call) = &state.voice.active else {
 			return;
 		};
-		if self.busy {
-			self.request = Some(Request::Stop);
-			return;
-		}
 		self.context = Some((state.generation, call.channel, call.request));
 		self.open = true;
+		self.replacing = replacing;
 		self.selected = None;
 		self.quality_for = None;
+		if replacing && let Some(options) = &self.active_options {
+			self.selected = Some(options.source.id);
+			self.quality_for = self.selected;
+			self.resolution = options.resolution;
+			self.fps = options.fps;
+			self.cursor = options.cursor;
+			self.audio = options.audio;
+		}
 		self.sources.clear();
 		if state.demo {
 			self.sources = if cfg!(target_os = "macos") {
@@ -163,24 +237,129 @@ impl ScreenUi {
 		}
 	}
 
-	fn settings(&self) -> Option<Settings> {
-		let source = self.selected_source()?;
-		let (width, height) = picture(
-			self.resolution,
-			source.width,
-			source.height,
-			source.id.sized_after_pick(),
-		)?;
-		let settings = Settings {
-			source: source.id,
-			width,
-			height,
+	fn options(&self) -> Option<ShareOptions> {
+		Some(ShareOptions {
+			source: self.selected_source()?.clone(),
+			resolution: self.resolution,
 			fps: self.fps,
 			cursor: self.cursor,
 			audio: self.audio,
-		};
-		settings.valid().then_some(settings)
+		})
 	}
+
+	#[cfg(test)]
+	fn settings(&self) -> Option<Settings> {
+		self.options()?.settings()
+	}
+
+	fn submit(&mut self, options: ShareOptions, settings: Settings, replacing: bool) {
+		self.pending_options = Some(options);
+		self.request = Some(if replacing {
+			Request::Replace(settings)
+		} else {
+			Request::Start(settings)
+		});
+	}
+
+	/// The desktop calls this after the previous stream has fully stopped and it accepts the start.
+	pub fn confirm_settings(&mut self, settings: Settings) {
+		if let Some(options) = self.pending_options.take() {
+			self.started = Some(LiveShare {
+				title: (!matches!(settings.source, SourceId::SystemPicker | SourceId::Portal))
+					.then(|| options.source.name.clone()),
+				height: settings.height,
+				fps: settings.fps,
+			});
+			self.active_options = Some(options);
+		}
+	}
+
+	pub fn discard_pending_settings(&mut self) {
+		self.pending_options = None;
+	}
+
+	/// Shared by both stream controls. Returns whether to open the local diagnostic log.
+	pub(crate) fn menu(&mut self, ui: &mut egui::Ui, state: &State) -> bool {
+		use crate::i18n::translate;
+
+		ui.set_min_width(168.0);
+		if !self.control_enabled(state) {
+			ui.close();
+			return false;
+		}
+		if !self.busy {
+			if ui.button(translate("screen-show-share-your-screen")).clicked() {
+				self.launch(state);
+				ui.close();
+			}
+			return false;
+		}
+		if ui.button(translate("screen-menu-stop")).clicked() {
+			self.launch(state);
+			ui.close();
+			return false;
+		}
+		let can_change = self.sharing && self.can_start(state) && self.active_options.is_some();
+		if ui.add_enabled(can_change, egui::Button::new(translate("screen-menu-change-source"))).clicked() {
+			self.open_picker(state, true);
+			ui.close();
+			return false;
+		}
+		if can_change && let Some(current) = &self.active_options {
+			let mut resolution = current.resolution;
+			let mut fps = current.fps;
+			let mut audio = current.audio;
+			ui.menu_button(translate("screen-body-quality"), |ui| {
+				ui.label(translate("screen-menu-resolution"));
+				for choice in offered_resolutions(
+					current.source.width,
+					current.source.height,
+					current.source.id.sized_after_pick(),
+				) {
+					let label = match choice {
+						Resolution::Source => translate("screen-body-source"),
+						Resolution::Preset { height, .. } => format!("{height}p"),
+					};
+					if ui.selectable_label(resolution == choice, label).clicked() {
+						resolution = choice;
+						ui.close();
+					}
+				}
+				ui.separator();
+				ui.label(translate("screen-body-frame-rate"));
+				for choice in offered_frame_rates(current.source.refresh_hz) {
+					if ui.selectable_label(fps == choice, format!("{choice} fps")).clicked() {
+						fps = choice;
+						ui.close();
+					}
+				}
+			});
+			// The capture picker exposes the same audio option on supported desktops.
+			if self.audio_supported {
+				ui.checkbox(&mut audio, translate("screen-body-share-system-audio"));
+			}
+			if resolution != current.resolution || fps != current.fps || audio != current.audio {
+				let options = ShareOptions { resolution, fps, audio, ..current.clone() };
+				if let Some(settings) = options.settings() {
+					self.submit(options, settings, true);
+					ui.close();
+				}
+				return false;
+			}
+		}
+		if !state.demo {
+			ui.separator();
+			if ui.button(translate("screen-menu-report"))
+				.on_hover_text(translate("updates-update-settings-open-folder"))
+				.clicked()
+			{
+				ui.close();
+				return true;
+			}
+		}
+		false
+	}
+
 	pub(super) fn show(&mut self, ctx: &egui::Context, state: &State) {
 		let current = state
 			.voice
@@ -198,6 +377,11 @@ impl ScreenUi {
 			self.refresh_requested = false;
 			self.sharing = false;
 			self.started = None;
+			self.active_options = None;
+			self.pending_options = None;
+		}
+		if self.replacing && !self.sharing {
+			self.open = false;
 		}
 		if !self.open {
 			return;
@@ -215,14 +399,10 @@ impl ScreenUi {
 		.show(ctx, |d| {
 			d.scroll(260.0, |ui| self.body(ui, state));
 			d.footer(|ui| {
-				let allowed = !state.demo
-					&& self.supported
-					&& !self.busy
-					&& self.settings().is_some()
-					&& state.voice.active.as_ref().is_some_and(|call| {
-						matches!(call.phase, Phase::Connected | Phase::Waiting)
-							&& state.can_stream(call.channel)
-					});
+				let allowed = self.can_start(state)
+					&& self.matches_call(state)
+					&& (if self.replacing { self.sharing } else { !self.busy })
+					&& self.options().is_some_and(|options| options.settings().is_some());
 				ui.add_enabled_ui(allowed, |ui| {
 					share = crate::dialog::action(
 						ui,
@@ -239,15 +419,10 @@ impl ScreenUi {
 		cancel |= response.close;
 		if share
 			&& !cancel
-			&& let Some(settings) = self.settings()
+			&& let Some(options) = self.options()
+			&& let Some(settings) = options.settings()
 		{
-			self.started = self.selected_source().map(|source| LiveShare {
-				title: (!matches!(source.id, SourceId::SystemPicker | SourceId::Portal))
-					.then(|| source.name.clone()),
-				height: settings.height,
-				fps: settings.fps,
-			});
-			self.request = Some(Request::Start(settings));
+			self.submit(options, settings, self.replacing);
 		}
 		if cancel || share {
 			self.open = false;
@@ -341,7 +516,7 @@ impl ScreenUi {
 			Some("screen-body-include-the-pointer-in-the-shared-video"),
 			&mut self.cursor,
 		);
-		if self.supported {
+		if self.audio_supported {
 			ui.add_space(6.0);
 			crate::design::switch(
 				ui,
