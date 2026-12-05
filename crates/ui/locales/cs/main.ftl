@@ -5426,3 +5426,7 @@ timeline-folded-messages-hide =
         [one] Skrýt zprávu
        *[other] Skrýt zprávy
     }
+
+voice-channel-open-call = Otevřít hovor
+voice-channel-join = Připojit se k hlasovému kanálu
+screen-your-screen = Vaše obrazovka

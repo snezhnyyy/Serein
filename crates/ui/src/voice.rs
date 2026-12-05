@@ -571,7 +571,7 @@ impl MessagingUi {
 				|| focus_before_row == Some(response.id)
 				|| response.has_focus()
 				|| ui.memory(|memory| memory.has_focus(chat_id)));
-		let chat_width = if show_chat { 26.0 } else { 0.0 };
+		let chat_width = if viewable { 26.0 } else { 0.0 };
 		let mut open_chat = false;
 		if show_chat {
 			let button = egui::Rect::from_center_size(
@@ -602,11 +602,10 @@ impl MessagingUi {
 			(people, limit)
 		});
 		let limit_width = if occupancy.is_some() { 56.0 } else { 0.0 };
-		let elapsed_width = if elapsed.is_some() { 64.0 } else { 0.0 };
 		let badge_width = if count > 0 { 34.0 } else { 0.0 };
-		let name_width =
-			(row.width() - 40.0 - limit_width - elapsed_width - badge_width - marks - chat_width)
-				.max(10.0);
+		let name_room = row.width() - 40.0 - limit_width - badge_width - marks - chat_width;
+		let elapsed_width = if elapsed.is_some() && name_room >= 108.0 { 64.0 } else { 0.0 };
+		let name_width = (name_room - elapsed_width).max(1.0);
 		let mut name_job = egui::text::LayoutJob::simple_singleline(
 			channel.name.clone(),
 			egui::FontId::new(
@@ -634,7 +633,7 @@ impl MessagingUi {
 				limit,
 			);
 		}
-		if let Some(elapsed) = &elapsed {
+		if elapsed_width > 0.0 && let Some(elapsed) = &elapsed {
 			ui.painter().text(
 				row.right_center() - egui::vec2(8.0 + marks + chat_width + limit_width, 0.0),
 				egui::Align2::RIGHT_CENTER,
@@ -699,23 +698,17 @@ impl MessagingUi {
 			)
 		});
 		let response = response.on_hover_text_with(|| {
-			format!(
-				"{} · View voice channel{}{}{}{}",
-				channel.name,
-				occupancy.map_or(String::new(), |(people, limit)| format!(
-					" · {people} of {limit} people"
-				)),
-				if locked {
-					format!(
-						" · {}",
-						crate::i18n::translate("profiles-in-voice-unavailable")
-					)
-				} else {
-					String::new()
-				},
-				channel_marks::label(access),
-				if connected { " · Connected" } else { "" }
-			)
+			let action = if state.demo || call.is_some() {
+				"voice-channel-open-call"
+			} else {
+				"voice-channel-join"
+			};
+			let action = crate::i18n::translate(action);
+			if let Some(elapsed) = elapsed {
+				format!("{} · {action} · {elapsed}", channel.name)
+			} else {
+				format!("{} · {action}", channel.name)
+			}
 		});
 		(response, open_chat)
 	}
@@ -1545,6 +1538,14 @@ impl MessagingUi {
 		frameless: bool,
 		focused: bool,
 	) -> Option<StageFocus> {
+		if !ui.is_rect_visible(rect) {
+			return None;
+		}
+		let mut tile_ui = ui.new_child(
+			egui::UiBuilder::new().id_salt(("voice-tile", tile.key())).max_rect(rect),
+		);
+		tile_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+		let ui = &mut tile_ui;
 		let has_video = self.tile_has_video(state, channel, tile);
 		let response = ui.interact(
 			rect,
@@ -1555,9 +1556,6 @@ impl MessagingUi {
 				egui::Sense::hover()
 			},
 		);
-		if !ui.is_rect_visible(rect) {
-			return None;
-		}
 		let compact = rect.height() < 132.0;
 		let hint = match tile {
 			Tile::LocalScreen => {
@@ -1667,6 +1665,7 @@ impl MessagingUi {
 	fn screen_tile(&self, ui: &mut egui::Ui, rect: egui::Rect, compact: bool) {
 		if self.screen.preview_paused {
 			Self::paint_paused_preview(ui, rect);
+			tile_live_badge(ui, rect);
 			return;
 		}
 		let content = self
@@ -1677,13 +1676,15 @@ impl MessagingUi {
 				let content = fit_rect(rect, texture.resolution_vec2());
 				ui.put(
 					content,
-					egui::Image::from_texture((texture.id(), content.size())).corner_radius(8),
+					egui::Image::from_texture((texture.id(), content.size())).corner_radius(TILE_RADIUS),
 				);
 				content
 			})
 			.unwrap_or(rect);
+		tile_live_badge(ui, rect);
 		if !compact {
-			name_badge(ui, content, "Your screen", None, self.badge_opacity());
+			let name = crate::i18n::translate("screen-your-screen");
+			name_badge(ui, content, &name, None, self.badge_opacity());
 		}
 	}
 
@@ -1743,12 +1744,12 @@ impl MessagingUi {
 				let content = fit_rect(rect, texture.size);
 				ui.put(
 					content,
-					egui::Image::from_texture((texture.id, content.size())).corner_radius(8),
+					egui::Image::from_texture((texture.id, content.size())).corner_radius(TILE_RADIUS),
 				);
 				content
 			}
 			None => {
-				ui.painter().rect_filled(rect, 8, TILE_FILL);
+				ui.painter().rect_filled(rect, TILE_RADIUS, TILE_FILL);
 				if rect.height() >= 132.0 {
 					let status = stream
 						.map(|stream| stream.status)
@@ -1780,6 +1781,7 @@ impl MessagingUi {
 				self.badge_opacity(),
 			);
 		}
+		tile_live_badge(ui, rect);
 		// Fullscreen has no call bar, so it keeps its own small audio and stop actions.
 		if overlay {
 			self.stream_overlay_controls(ui, content, streamer);
@@ -1878,24 +1880,13 @@ impl MessagingUi {
 		streamer: Id,
 		compact: bool,
 	) -> bool {
-		let colors = design::palette(ui);
-		ui.painter().rect_filled(rect, 8, PILL_FILL);
+		ui.painter().rect_filled(rect, TILE_RADIUS, PILL_FILL);
 		let name = participant_user(state, channel, streamer)
 			.map_or("Participant", |user| user.name.as_str());
-		let (pill, font, margin) = if compact {
-			(egui::vec2(30.0, 15.0), 9.0, 5.0)
-		} else {
-			(egui::vec2(40.0, 20.0), 11.0, 8.0)
-		};
-		let live = egui::Rect::from_min_size(rect.left_top() + egui::Vec2::splat(margin), pill);
-		ui.painter().rect_filled(live, 4, colors.badge_fill());
-		ui.painter().text(
-			live.center(),
-			egui::Align2::CENTER_CENTER,
-			"LIVE",
-			egui::FontId::new(font, design::medium_family(ui.ctx())),
-			egui::Color32::WHITE,
-		);
+		tile_live_badge(ui, rect);
+		if rect.height() >= 104.0 {
+			name_badge(ui, rect, name, None, self.badge_opacity());
+		}
 		let enabled = self.can_watch(state, channel, streamer);
 		if !compact {
 			self.watch_stream_button(ui, rect, name, enabled);
@@ -2045,7 +2036,7 @@ impl MessagingUi {
 			None
 		};
 		if !frameless {
-			ui.painter().rect_filled(rect, 8, TILE_FILL);
+			ui.painter().rect_filled(rect, TILE_RADIUS, TILE_FILL);
 		}
 		if let Some((id, image, mirror)) = video {
 			cover_image(ui, rect, id, image, mirror);
@@ -2057,13 +2048,7 @@ impl MessagingUi {
 				.voice
 				.ringing(entry.channel)
 				.contains(&entry.participant.user);
-		let offset = if compact {
-			0.0
-		} else if frameless {
-			14.0
-		} else {
-			10.0
-		};
+		let offset = if frameless && !compact { 14.0 } else { 0.0 };
 		let avatar_rect = egui::Rect::from_center_size(
 			rect.center() - egui::vec2(0.0, offset),
 			egui::Vec2::splat(avatar_size),
@@ -2120,10 +2105,9 @@ impl MessagingUi {
 			);
 		}
 		if silenced.is_none() && speaking {
-			if video.is_none() && frameless {
+			if video.is_none() {
 				speaking_avatar(ui, &avatar, name);
-			}
-			if !frameless {
+			} else if !frameless {
 				ui.painter().rect_stroke(
 					rect.shrink(1.0),
 					8,
@@ -2156,26 +2140,10 @@ impl MessagingUi {
 		if let Some(user) = user {
 			self.profile.person_click(ui, &avatar, None, user);
 		}
-		// Discord's LIVE pill marks a streamer on every tile size; strip tiles get a small one
-		// so it never covers the avatar.
 		if entry.participant.streaming {
-			let (pill, font) = if compact {
-				(egui::vec2(30.0, 15.0), 9.0)
-			} else {
-				(egui::vec2(40.0, 20.0), 11.0)
-			};
-			let margin = if compact { 5.0 } else { 8.0 };
-			let live = egui::Rect::from_min_size(rect.left_top() + egui::Vec2::splat(margin), pill);
-			ui.painter().rect_filled(live, 4, colors.badge_fill());
-			ui.painter().text(
-				live.center(),
-				egui::Align2::CENTER_CENTER,
-				"LIVE",
-				egui::FontId::new(font, design::medium_family(ui.ctx())),
-				egui::Color32::WHITE,
-			);
+			tile_live_badge(ui, rect);
 		}
-		if compact {
+		if rect.height() < 104.0 || (frameless && compact) {
 			return;
 		}
 		// Name label with the mute glyph: a bottom-left badge on plates, centred under the
@@ -2400,12 +2368,11 @@ impl MessagingUi {
 	}
 
 	pub(super) fn apply_voice_join(&mut self, state: &mut State, commands: &mut Vec<Command>) {
-		if let Some(channel) = self.voice_join.take() {
-			self.request_call(state, channel, false, commands);
-			// A double-clicked row has no disabled button to explain why nothing joined.
-			if let Some(full) = state.call_full(channel) {
-				self.toasts.push(crate::design::Level::Error, full);
-			}
+		if let Some(channel) = self.voice_join.take()
+			&& let Some(guild) = state.channel(channel).and_then(|channel| channel.guild)
+			&& let Err(reason) = self.join_guild_voice(state, guild, channel, commands)
+		{
+			self.toasts.push(crate::design::Level::Error, reason);
 		}
 	}
 
@@ -2474,10 +2441,10 @@ impl MessagingUi {
 		Ok(())
 	}
 
-	/// A profile's Join: a non-ringing join that opens the channel once it starts. When another
+	/// A non-ringing guild join that opens the channel once it starts. When another
 	/// call must be left first, the channel opens only after that switch is confirmed, so
 	/// "Stay in call" leaves the user where they were. A refused join says why and goes nowhere.
-	pub(crate) fn join_from_profile(
+	pub(crate) fn join_guild_voice(
 		&mut self,
 		state: &mut State,
 		guild: Id,
@@ -2511,6 +2478,7 @@ impl MessagingUi {
 	) {
 		if self.server_settings.navigate_away(state) {
 			self.guild = Some(guild);
+			self.voice_chat_open = false;
 			if let Some(command) = state.select(channel) {
 				commands.push(command);
 			}
@@ -4772,14 +4740,15 @@ fn card_action(
 	response.on_hover_text(hint)
 }
 
-/// Discord's call stage is black in every appearance; pills and tiles sit on it in fixed greys.
-const STAGE_FILL: egui::Color32 = egui::Color32::BLACK;
-const TILE_FILL: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2d, 0x31);
-const PILL_FILL: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1f, 0x22);
+/// A low-contrast stage for video with Serein's blue-grey surfaces.
+const STAGE_FILL: egui::Color32 = egui::Color32::from_rgb(0x12, 0x15, 0x1a);
+const TILE_FILL: egui::Color32 = egui::Color32::from_rgb(0x27, 0x2d, 0x38);
+const PILL_FILL: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x22, 0x2b);
 const STAGE_TEXT: egui::Color32 = egui::Color32::from_rgb(0xdb, 0xde, 0xe1);
 const STAGE_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x9b, 0xa1);
 const STAGE_MARGIN: f32 = 16.0;
-const TILE_GAP: f32 = 8.0;
+const TILE_GAP: f32 = 10.0;
+const TILE_RADIUS: u8 = 10;
 /// Frameless DM tile height and the horizontal room beside each avatar for its name.
 const FRAMELESS_HEIGHT: f32 = 132.0;
 const FRAMELESS_MARGIN: f32 = 20.0;
@@ -4825,14 +4794,13 @@ impl Tile<'_> {
 
 /// Avatar diameter for a stage tile, never larger than the tile itself.
 fn tile_avatar(size: egui::Vec2, frameless: bool) -> f32 {
-	let avatar = if size.y < 132.0 {
-		(size.y * 0.5).clamp(28.0, 48.0)
-	} else if frameless {
-		(size.y * 0.58).clamp(56.0, 112.0)
+	let avatar = if frameless {
+		(size.y * 0.6).min(88.0)
 	} else {
-		(size.y * 0.42).clamp(48.0, 128.0)
+		// The remaining space keeps the ring and name chip clear of the face.
+		(size.y * 0.5).min(88.0)
 	};
-	avatar.min(size.x - 8.0).min(size.y - 8.0).max(12.0)
+	avatar.min(size.x - 12.0).min(size.y - 12.0).max(12.0)
 }
 
 /// Frameless DM avatars: Discord-tight columns (avatar plus a small name margin), wrapping
@@ -4908,7 +4876,7 @@ fn cover_image(
 		rect,
 		egui::Image::from_texture((id, rect.size()))
 			.uv(uv)
-			.corner_radius(8),
+			.corner_radius(TILE_RADIUS),
 	);
 }
 
@@ -4925,17 +4893,29 @@ fn name_badge(
 	}
 	let mut painter = ui.painter().clone();
 	painter.multiply_opacity(opacity);
-	let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
+	let (margin, height, font_size) = if rect.height() < 132.0 {
+		(6.0, 18.0, 11.0)
+	} else {
+		(8.0, 24.0, 13.0)
+	};
+	if rect.height() < height + 2.0 * margin {
+		return;
+	}
+	let font = egui::FontId::new(font_size, design::medium_family(ui.ctx()));
 	let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
 	// One line, truncated with an ellipsis; the tile hover text carries the full name.
+	let available = rect.width() - 32.0 - icon_width;
+	if available < 16.0 {
+		return;
+	}
 	let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, STAGE_TEXT);
-	job.wrap.max_width = (rect.width() * 0.6 - icon_width).max(20.0);
+	job.wrap.max_width = (rect.width() * 0.6).min(available);
 	job.wrap.max_rows = 1;
 	job.wrap.break_anywhere = true;
 	let galley = ui.painter().layout_job(job);
 	let badge = egui::Rect::from_min_size(
-		rect.left_bottom() + egui::vec2(8.0, -8.0 - 24.0),
-		egui::vec2(galley.size().x + 16.0 + icon_width, 24.0),
+		rect.left_bottom() + egui::vec2(margin, -margin - height),
+		egui::vec2(galley.size().x + 16.0 + icon_width, height),
 	);
 	painter.rect_filled(badge, 6, egui::Color32::from_black_alpha(160));
 	painter.galley(
@@ -5478,6 +5458,27 @@ fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32
 }
 
 /// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
+fn tile_live_badge(ui: &egui::Ui, tile: egui::Rect) {
+	let compact = tile.height() < 132.0;
+	let (font, margin, height) = if compact { (9.0, 5.0, 15.0) } else { (11.0, 8.0, 20.0) };
+	let text = ui.painter().layout_no_wrap(
+		crate::i18n::translate("voice-live-badge-live"),
+		egui::FontId::new(font, design::medium_family(ui.ctx())),
+		egui::Color32::WHITE,
+	);
+	let width = text.size().x + 10.0;
+	if tile.width() < width + 2.0 * margin || tile.height() < height + 2.0 * margin {
+		return;
+	}
+	let badge = egui::Rect::from_min_size(
+		tile.left_top() + egui::Vec2::splat(margin),
+		egui::vec2(width, height),
+	);
+	ui.painter().rect_filled(badge, 4, design::palette(ui).badge_fill());
+	let origin = badge.center() - text.size() * 0.5;
+	ui.painter().galley(origin, text, egui::Color32::WHITE);
+}
+
 fn live_badge(ui: &mut egui::Ui) {
 	let text = crate::i18n::translate("voice-live-badge-live");
 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));
@@ -5671,13 +5672,13 @@ mod tests {
 				member: None,
 			}));
 		assert_eq!(
-			view.join_from_profile(&mut state, Id(10), Id(25), &mut commands),
+			view.join_guild_voice(&mut state, Id(10), Id(25), &mut commands),
 			Err(client_core::voice::CALL_FULL.to_owned())
 		);
 		assert!(view.voice_switch.is_none() && commands.is_empty());
 		assert!(state.voice.active.is_some(), "the live call is kept");
 		state.voice.roster.truncate(base);
-		view.join_from_profile(&mut state, Id(10), Id(25), &mut commands)
+		view.join_guild_voice(&mut state, Id(10), Id(25), &mut commands)
 			.unwrap();
 		assert!(commands.is_empty(), "the live call asks first");
 		assert_eq!(state.selected, before, "nothing opens before the switch");
@@ -6646,7 +6647,7 @@ mod tests {
 	}
 
 	#[test]
-	fn guild_voice_requires_explicit_keyboard_join_and_demo_never_emits_media() {
+	fn navigating_to_voice_without_the_sidebar_keeps_the_keyboard_join_and_demo_is_inert() {
 		let mut state = test_support::demo_state();
 		state.demo = false;
 		assert!(matches!(

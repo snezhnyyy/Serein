@@ -5401,3 +5401,7 @@ timeline-folded-messages-hide =
         [one] Nascondi messaggio
        *[other] Nascondi messaggi
     }
+
+voice-channel-open-call = Apri chiamata
+voice-channel-join = Entra nel canale vocale
+screen-your-screen = Il tuo schermo

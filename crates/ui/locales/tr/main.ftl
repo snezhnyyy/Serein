@@ -5379,3 +5379,7 @@ timeline-folded-messages-hide =
         [one] Mesajı gizle
        *[other] Mesajları gizle
     }
+
+voice-channel-open-call = Aramayı aç
+voice-channel-join = Ses kanalına katıl
+screen-your-screen = Ekranın

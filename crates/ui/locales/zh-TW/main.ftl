@@ -5410,3 +5410,7 @@ timeline-folded-ignored-messages = { $count } 則已忽略的訊息
 timeline-folded-messages-show = 顯示訊息
 # Context: folded_messages
 timeline-folded-messages-hide = 隱藏訊息
+
+voice-channel-open-call = 開啟通話
+voice-channel-join = 加入語音頻道
+screen-your-screen = 你的螢幕

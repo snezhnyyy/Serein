@@ -5418,3 +5418,7 @@ timeline-folded-ignored-messages = 무시한 메시지 { $count }개
 timeline-folded-messages-show = 메시지 보기
 # Context: folded_messages
 timeline-folded-messages-hide = 메시지 숨기기
+
+voice-channel-open-call = 통화 열기
+voice-channel-join = 음성 채널 참가
+screen-your-screen = 내 화면

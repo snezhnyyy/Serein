@@ -5443,3 +5443,7 @@ timeline-folded-messages-hide =
         [one] Скрыть сообщение
        *[other] Скрыть сообщения
     }
+
+voice-channel-open-call = Открыть звонок
+voice-channel-join = Войти в голосовой канал
+screen-your-screen = Ваш экран

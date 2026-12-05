@@ -5454,3 +5454,7 @@ timeline-folded-ignored-messages = { $count } tin nhắn bị bỏ qua
 timeline-folded-messages-show = Hiện tin nhắn
 # Context: folded_messages
 timeline-folded-messages-hide = Ẩn tin nhắn
+
+voice-channel-open-call = Mở cuộc gọi
+voice-channel-join = Tham gia kênh thoại
+screen-your-screen = Màn hình của bạn
