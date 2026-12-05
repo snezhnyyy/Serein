@@ -4198,7 +4198,7 @@ impl TimelineView {
 								*activity_icons.entry((guild, author)).or_insert_with(|| {
 									let (_, _, activities, _) =
 										crate::profiles::presence(state, author, guild);
-									crate::profiles::activity_icon(activities)
+									crate::profiles::list_activity_icon(activities)
 								})
 							} else {
 								None

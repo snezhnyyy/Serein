@@ -2318,7 +2318,7 @@ impl MessagingUi {
 								.unwrap_or_else(|| state.user_display_name(&member.user));
 							let (status, custom, activities, clients) =
 								profiles::member_presence(state, member, guild);
-							let activity_icon = profiles::activity_icon(activities);
+							let activity_icon = profiles::list_activity_icon(activities);
 							let subtitle = profiles::subtitle(custom, activities);
 							let in_voice = voice_users.contains(&member.user.id);
 							let voice_label = in_voice.then(|| language.text("member-in-voice"));

@@ -1671,7 +1671,7 @@ pub(crate) fn is_spotify(activity: &model::RichActivity) -> bool {
 
 pub(crate) const ACTIVITY_ICON_SIZE: f32 = 12.0;
 
-pub(crate) fn activity_icon(activities: &[model::RichActivity]) -> Option<Icon> {
+pub(crate) fn list_activity_icon(activities: &[model::RichActivity]) -> Option<Icon> {
 	activities.iter().find_map(|activity| match activity.kind {
 		0 => Some(Icon::GameController),
 		2 if is_spotify(activity) => Some(Icon::Spotify),
@@ -6193,15 +6193,15 @@ mod tests {
 			started_at: None,
 			ends_at: None,
 		};
-		assert_eq!(activity_icon(&[]), None);
-		assert_eq!(activity_icon(&[activity(1, "Stream")]), None);
+		assert_eq!(list_activity_icon(&[]), None);
+		assert_eq!(list_activity_icon(&[activity(1, "Stream")]), None);
 		assert_eq!(
-			activity_icon(&[activity(1, "Stream"), activity(0, "Game")]),
+			list_activity_icon(&[activity(1, "Stream"), activity(0, "Game")]),
 			Some(Icon::GameController),
 		);
-		assert_eq!(activity_icon(&[activity(2, "Spotify")]), Some(Icon::Spotify));
+		assert_eq!(list_activity_icon(&[activity(2, "Spotify")]), Some(Icon::Spotify));
 		assert_eq!(
-			activity_icon(&[activity(2, "Music")]),
+			list_activity_icon(&[activity(2, "Music")]),
 			Some(Icon::Headphones),
 		);
 	}
