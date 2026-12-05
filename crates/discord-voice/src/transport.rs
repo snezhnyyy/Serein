@@ -817,11 +817,10 @@ async fn run_inner(
 						   continue;
 					   }
 					   if rtp.payload_type!=120 {continue;}
-					   let (source,seq,frame)=(rtp.ssrc,rtp.sequence,rtp.payload);
-					   let Some(user)=mixer.user(source) else{continue;};
+					   let Some(user)=mixer.user(rtp.ssrc) else{continue;};
 					   if !dave.ready || !dave.contains(user) || controls.borrow().deafened {continue;}
-					   let Ok(opus)=dave.session.decrypt(user,davey::MediaType::AUDIO,&frame) else{continue;};
-					   mixer.push(source,seq,opus);
+					   let Ok(opus)=dave.session.decrypt(user,davey::MediaType::AUDIO,&rtp.payload) else{continue;};
+					   mixer.push(rtp.ssrc,rtp.sequence,rtp.timestamp,Instant::now().into_std(),opus);
 					   metrics.finish(crate::diagnostics::Stage::Receive, start);
 				   },
 				   event=ws.next()=>{
