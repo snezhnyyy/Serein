@@ -73,8 +73,8 @@ pub struct InputOptions {
     /// This is to support "press and hold for context menu" on touch screens.
     pub max_click_duration: f64,
 
-    /// The new pointer press must come within this many seconds from previous pointer release
-    /// for double click (or when this value is doubled, triple click) to count.
+    /// Each click in a double or triple click must start within this many seconds of the
+    /// previous click's release.
     pub max_double_click_delay: f64,
 
     /// When this modifier is down, all scroll events are treated as zoom events.
@@ -1090,9 +1090,9 @@ pub struct PointerState {
     /// Used to check for double-clicks.
     last_click_time: f64,
 
-    /// When did the pointer get click two clicks ago?
-    /// Used to check for triple-clicks.
-    last_last_click_time: f64,
+    /// Number of clicks in the last completed single, double, or triple click.
+    #[cfg_attr(feature = "serde", serde(default))]
+    last_click_count: u32,
 
     /// When was the pointer last moved?
     /// Used for things like showing hover ui/tooltip with a delay.
@@ -1131,7 +1131,7 @@ impl Default for PointerState {
             press_click_count: 0,
             last_click_pos: None,
             last_click_time: f64::NEG_INFINITY,
-            last_last_click_time: f64::NEG_INFINITY,
+            last_click_count: 0,
             last_move_time: f64::NEG_INFINITY,
             pointer_events: vec![],
             options: Default::default(),
@@ -1237,7 +1237,7 @@ impl PointerState {
                         let click = if clicked {
                             let count = self.click_count(time, pos);
 
-                            self.last_last_click_time = self.last_click_time;
+                            self.last_click_count = count;
                             self.last_click_time = time;
                             self.last_click_pos = Some(pos);
 
@@ -1430,16 +1430,11 @@ impl PointerState {
             .last_click_pos
             .map_or(0.0, |last_pos| last_pos.distance_sq(pos));
 
-        let double_click = (time - self.last_click_time) < self.options.max_double_click_delay
-            && click_dist_sq < self.options.max_click_dist * self.options.max_click_dist;
-        let triple_click = double_click
-            && (self.last_click_time - self.last_last_click_time)
-                < self.options.max_double_click_delay;
-
-        if triple_click {
-            3
-        } else if double_click {
-            2
+        if matches!(self.last_click_count, 1 | 2)
+            && (time - self.last_click_time) < self.options.max_double_click_delay
+            && click_dist_sq < self.options.max_click_dist * self.options.max_click_dist
+        {
+            self.last_click_count + 1
         } else {
             1
         }
@@ -1764,7 +1759,7 @@ impl PointerState {
             press_click_count,
             last_click_pos,
             last_click_time,
-            last_last_click_time,
+            last_click_count,
             pointer_events,
             last_move_time,
             options: _,
@@ -1792,7 +1787,7 @@ impl PointerState {
         ui.label(format!("press_click_count: {press_click_count}"));
         ui.label(format!("last_click_pos: {last_click_pos:#?}"));
         ui.label(format!("last_click_time: {last_click_time:#?}"));
-        ui.label(format!("last_last_click_time: {last_last_click_time:#?}"));
+        ui.label(format!("last_click_count: {last_click_count}"));
         ui.label(format!("last_move_time: {last_move_time:#?}"));
         ui.label(format!("pointer_events: {pointer_events:?}"));
         ui.label(format!("primary_is_ctrl_click: {primary_is_ctrl_click}"));
