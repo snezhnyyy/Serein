@@ -648,10 +648,13 @@ not separately documented for search. Synthetic checks only; not tested live.
 
 Guild channel rows support right-click and Shift+F10 actions. Mark As Read uses
 the existing acknowledgement adapter without changing the selected conversation;
-Invite to Channel opens the existing invite dialog for that channel. Favorites
-and pinned DMs are account-isolated local shortcuts, not Discord-synchronized
-favorites. Pinned DMs sit above the home list. Guild channels use the existing
-Favorites shelf. Neither uses an unverified settings-proto field.
+Invite to Channel opens the existing invite dialog for that channel. Local DM pins
+and guild favorites are account-isolated shortcuts. Pinned DMs sit above the home
+list. Unverified DM compatibility also treats the FAVORITED bit (1 << 11) on a
+private channel override in the existing user guild settings snapshot or update
+as a read-only pin. The bit is known for guild channels; its meaning for Discord
+DM pins is unverified. These inferred pins are session-only and follow local pins.
+The client does not write the bit or send any new requests to read it.
 
 The empty channel-list area also has a server-scoped right-click menu. Hide Muted
 Channels is Discord's per-server `hide_muted_channels` flag on user guild settings,

@@ -104,7 +104,11 @@ impl<'a> Roster<'a> {
 		}
 		let mut buckets: Vec<Vec<(usize, &Channel)>> = vec![Vec::new(); rosters.len()];
 		for channel in &state.channels {
-			if let Some(&(index, position)) = rank.get(&channel.id)
+			let placement = rank.get(&channel.id).copied().or_else(|| {
+				(scope == Scope::Home && state.unverified_dm_pin(channel))
+					.then_some((0, usize::MAX))
+			});
+			if let Some((index, position)) = placement
 				&& scope.admits(channel, state)
 				&& (show_hidden || state.can_view(channel.id))
 				&& state.channel_listed(channel)

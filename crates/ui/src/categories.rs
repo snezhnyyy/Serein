@@ -998,8 +998,14 @@ impl MessagingUi {
 						}
 						CachedRow::Channel(channel, slot, nested) => {
 							let channel = &state.channels[channel];
+							let pinned = slot == Slot::Roster(Shortcut::Pinned);
+							let locally_pinned =
+								self.channel_preferences.contains(Shortcut::Pinned, channel.id);
+							let shortcuts_available = shortcuts_available
+								&& (locally_pinned || !state.unverified_dm_pin(channel));
 							let draggable_pin = shortcuts_available
-								&& slot == Slot::Roster(Shortcut::Pinned)
+								&& pinned
+								&& locally_pinned
 								&& state.can_view(channel.id);
 							let draggable = slot == Slot::Tree
 								&& !nested
@@ -1254,7 +1260,8 @@ impl MessagingUi {
 									label.size().x + 12.0
 								});
 							let request = slot == Slot::Request;
-							let trailing = badge_width
+							let pin_width = if pinned { 22.0 } else { 0.0 };
+							let trailing = badge_width + pin_width
 								+ if external.is_some() || request {
 									30.0
 								} else {
@@ -1386,12 +1393,16 @@ impl MessagingUi {
 							if !enabled && visible {
 								label.push_str(" · unavailable");
 							}
-							let subtitle = if dm_list && channel.kind == 1 {
-								channel.recipients.first().and_then(|user| {
-									let (_, custom, activities, _) =
-										crate::profiles::presence(state, user.id, None);
-									crate::profiles::subtitle(custom, activities)
-								})
+							let direct_user = (dm_list && channel.kind == 1)
+								.then(|| channel.recipients.first())
+								.flatten();
+							let (custom, activities) = direct_user.map_or((None, &[][..]), |user| {
+								let (_, custom, activities, _) =
+									crate::profiles::presence(state, user.id, None);
+								(custom, activities)
+							});
+							let subtitle = if direct_user.is_some() {
+								custom.map(str::to_owned)
 							} else {
 								(dm_list && channel.kind == 3).then(|| {
 									format!(
@@ -1401,9 +1412,6 @@ impl MessagingUi {
 									)
 								})
 							};
-							let direct_user = (dm_list && channel.kind == 1)
-								.then(|| channel.recipients.first())
-								.flatten();
 							let in_voice =
 								direct_user.is_some_and(|user| voice_users.contains(&user.id));
 							let mut show_name = |ui: &mut egui::Ui| {
@@ -1452,7 +1460,7 @@ impl MessagingUi {
 									},
 								);
 							};
-							if subtitle.is_some() || in_voice {
+							if subtitle.is_some() || !activities.is_empty() || in_voice {
 								inner.allocate_ui_with_layout(
 									egui::vec2(inner.available_width(), 32.0),
 									egui::Layout::top_down(egui::Align::Min),
@@ -1465,9 +1473,11 @@ impl MessagingUi {
 											crate::profiles::voice_badge(
 												ui,
 												in_voice,
-												subtitle.is_some(),
+												subtitle.is_some() || !activities.is_empty(),
 											);
-											if let Some(subtitle) = subtitle {
+											if let Some(activity) = activities.first() {
+												crate::profiles::activity_line(ui, activity, 12.0);
+											} else if let Some(subtitle) = subtitle {
 												ui.add(
 													egui::Label::new(
 														RichText::new(subtitle)
@@ -1528,6 +1538,18 @@ impl MessagingUi {
 											accept: false,
 										});
 								}
+							}
+							if pinned {
+								let pin = egui::Rect::from_center_size(
+									row.right_center() - egui::vec2(15.0 + lane + badge_width, 0.0),
+									egui::Vec2::splat(14.0),
+								);
+								crate::icons::paint(
+									ui.painter(),
+									crate::icons::Icon::Pin,
+									pin,
+									colors.muted,
+								);
 							}
 							if let Some(label) = new_label {
 								let pos = row.right_center()
@@ -2304,6 +2326,41 @@ mod tests {
 			..Default::default()
 		};
 		assert!(heading_last(&state, &pinned), "every DM is pinned");
+	}
+
+	#[test]
+	fn inferred_dm_pins_follow_local_pins_and_do_not_lift_requests() {
+		use client_core::notifications::{Event, Setting};
+
+		let mut state = test_support::demo_state();
+		state.gateway_connected = true;
+		let preferences = model::ChannelPreferences {
+			pinned: vec![Id(29)],
+			..Default::default()
+		};
+		let update = |state: &mut State, channels: Vec<Id>| {
+			state
+				.apply_notification_preferences(Event::Settings {
+					entries: vec![Setting {
+						channels: channels.iter().map(|id| (*id, None, None)).collect(),
+						channel_flags: channels.iter().map(|id| (*id, 1 << 11)).collect(),
+						..Default::default()
+					}],
+					replace: true,
+				})
+				.unwrap();
+		};
+		let pins = |state: &State| {
+			Roster::build(state, &preferences, Scope::Home, false)
+				.sections()
+				.iter()
+				.flat_map(|section| section.channels.iter().map(|channel| channel.id))
+				.collect::<Vec<_>>()
+		};
+		update(&mut state, vec![Id(22), Id(29), Id(40)]);
+		assert_eq!(pins(&state), [Id(29), Id(22)]);
+		update(&mut state, Vec::new());
+		assert_eq!(pins(&state), [Id(29)]);
 	}
 
 	#[test]

@@ -606,6 +606,21 @@ impl State {
 			.map(|until| std::time::Duration::from_secs(until.abs_diff(now)))
 	}
 
+	/// Unverified DM pin compatibility: interpret the FAVORITED override bit only in
+	/// the existing private-channel settings row. Discord's DM pin encoding has not
+	/// been confirmed. This reads retained settings and never writes to the service.
+	pub fn unverified_dm_pin(&self, channel: &model::Channel) -> bool {
+		const FAVORITED: u32 = 1 << 11;
+		self.gateway_connected
+			&& !self.cached_startup
+			&& model::ChannelPreferences::can_pin(channel)
+			&& self
+				.notification_preferences
+				.setting(None)
+				.and_then(|setting| setting.channel_flags(channel.id))
+				.is_some_and(|flags| flags & FAVORITED != 0)
+	}
+
 	/// Per-DM notification override; absent settings remain unknown outside the fixture.
 	pub fn dm_muted(&self, channel: Id) -> Option<bool> {
 		if let Some(muted) = self.pending_dm_muted(channel) {
