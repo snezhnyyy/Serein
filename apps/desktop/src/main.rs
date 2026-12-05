@@ -1768,6 +1768,7 @@ fn demo_members(
 					.cloned()
 					.unwrap_or(model::Member {
 						user: user.clone(),
+						guild_avatar: Default::default(),
 						nick: None,
 						roles: vec![],
 						status: None,

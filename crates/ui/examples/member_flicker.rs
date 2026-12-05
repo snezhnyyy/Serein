@@ -80,6 +80,7 @@ fn main() {
 						id: Id(id),
 						..test_support::message(id, channel).author
 					},
+					guild_avatar: Default::default(),
 					nick: Some(format!("Member {id}")),
 					roles: vec![],
 					status: Some("online".into()),

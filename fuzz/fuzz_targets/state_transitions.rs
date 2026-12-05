@@ -101,6 +101,7 @@ fn message(id: Id, channel: Id, content: String) -> Message {
 		id,
 		channel,
 		author: user(),
+		author_guild_avatar: Default::default(),
 		author_nick: None,
 		author_roles: vec![],
 		content,

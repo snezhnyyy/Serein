@@ -321,6 +321,7 @@ mod tests {
 				discriminator: 0,
 			},
 			author_roles: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			content: String::new(),
 			mentions: vec![],

@@ -871,7 +871,7 @@ fn thread_card(
 		}
 		if let (Some(message), Some((author, color, text, text_left))) = (card.last, last) {
 			if left + AVATAR <= right {
-				avatars.paint_user(
+				avatars.paint_user_scoped(
 					ui,
 					&message.author,
 					AVATAR,
@@ -880,6 +880,7 @@ fn thread_card(
 						egui::Vec2::splat(AVATAR),
 					),
 					state.demo,
+					state.message_guild_avatar(message),
 				);
 			}
 			painter.galley(
@@ -1543,6 +1544,7 @@ impl RowGrouping {
 					&& (!message.author.webhook
 						|| (previous.author.name == message.author.name
 							&& previous.author.avatar == message.author.avatar))
+					&& previous.author_guild_avatar_hash() == message.author_guild_avatar_hash()
 					&& (previous.author.kind == model::AccountKind::VerifiedBot)
 						== (message.author.kind == model::AccountKind::VerifiedBot)
 					&& message.reply_to.is_none()
@@ -4350,7 +4352,13 @@ impl TimelineView {
 									);
 								} else {
 									let avatar = avatars
-										.show(ui, &message.author, 40.0, state.demo)
+										.show_scoped(
+											ui,
+											&message.author,
+											40.0,
+											state.demo,
+											state.message_guild_avatar(message),
+										)
 										.on_hover_cursor(egui::CursorIcon::PointingHand);
 									avatar_hot = avatar.hovered();
 									thread_gutter = Some(avatar.rect);
@@ -7530,6 +7538,7 @@ mod tests {
 			flags: 0,
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11299,6 +11308,7 @@ mod tests {
 				cosmetics: None,
 			},
 			content: "<#4> ".repeat(12),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11503,6 +11513,7 @@ mod tests {
 			flags: 0,
 			embeds: vec![],
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -11611,6 +11622,7 @@ mod tests {
 			ephemeral: false,
 			flags: 0,
 			attachments: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],
@@ -12044,6 +12056,39 @@ mod tests {
 				.collect();
 			assert!(late.is_empty(), "{label} moved after settle: {late:?}");
 		}
+	}
+
+	#[test]
+	fn guild_history_uses_the_loaded_profile_avatar_when_member_metadata_is_missing() {
+		let mut state = channel_messages(10, 1);
+		state.channels[0].guild = Some(Id(20));
+		let mut message = state.timeline.get(Id(1)).unwrap().clone();
+		let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+		let mut profile = crate::profiles::synthetic(&message.author, Some(Id(20)));
+		profile.guild = Some(model::GuildProfile {
+			guild: Id(20),
+			roles: vec![],
+			nick: None,
+			avatar: Some(hash.into()),
+			banner: None,
+			bio: String::new(),
+			pronouns: String::new(),
+			joined_at: None,
+		});
+		state.profile = Some(client_core::profile::ProfileView {
+			user: message.author.id,
+			guild: Some(Id(20)),
+			request: 1,
+			loading: false,
+			error: None,
+			data: Some(profile),
+		});
+		assert_eq!(state.message_guild_avatar(&message), Some((Id(20), hash)));
+		message.author_guild_avatar = model::Patch::Null;
+		assert_eq!(state.message_guild_avatar(&message), None);
+		message.author_guild_avatar = model::Patch::Absent;
+		state.channels[0].guild = Some(Id(30));
+		assert_eq!(state.message_guild_avatar(&message), None);
 	}
 
 	fn channel_messages(channel: u64, count: u64) -> State {

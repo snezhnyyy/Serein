@@ -436,6 +436,7 @@ mod tests {
 			reactions: None,
 			id: Id(1),
 			channel: Id(2),
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

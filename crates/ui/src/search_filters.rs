@@ -1031,6 +1031,7 @@ mod tests {
 			Some(model::MemberSlot::Person(model::Member {
 				user,
 				roles: vec![],
+				guild_avatar: Default::default(),
 				nick: None,
 				status: None,
 				custom_status: None,

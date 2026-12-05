@@ -76,11 +76,11 @@ impl ProfileCache {
 			.iter()
 			.any(|entry| entry.user == user && entry.guild == guild && entry.fresh(now))
 	}
-	/// A cached, unexpired global profile, without refreshing or evicting anything.
-	fn peek(&self, user: Id, now: Instant) -> Option<&UserProfile> {
+	/// A cached, unexpired profile without refreshing or evicting anything.
+	fn peek(&self, user: Id, guild: Option<Id>, now: Instant) -> Option<&UserProfile> {
 		self.entries
 			.iter()
-			.find(|entry| entry.user == user && entry.guild.is_none() && entry.fresh(now))
+			.find(|entry| entry.user == user && entry.guild == guild && entry.fresh(now))
 			.map(|entry| &entry.data)
 	}
 	/// Updates every cached view of `user` in place.
@@ -186,8 +186,51 @@ impl State {
 			.as_ref()
 			.filter(|view| view.user == user && view.guild.is_none())
 			.and_then(|view| view.data.as_ref())
-			.or_else(|| self.profile_cache.peek(user, Instant::now()))
+			.or_else(|| self.profile_cache.peek(user, None, Instant::now()))
 	}
+	pub(crate) fn guild_member(&self, guild: Id, user: Id) -> Option<&model::Member> {
+		self.members
+			.as_ref()
+			.filter(|list| list.guild == Some(guild))?
+			.slots
+			.iter()
+			.flatten()
+			.find_map(|slot| match slot {
+				model::MemberSlot::Person(member) if member.user.id == user => Some(member),
+				_ => None,
+			})
+	}
+
+	/// Scope avatar fallbacks to the message's guild and respect an explicit removal.
+	pub fn message_guild_avatar<'a>(&'a self, message: &'a model::Message) -> Option<(Id, &'a str)> {
+		if message.author.webhook {
+			return None;
+		}
+		let guild = self.channel(message.channel)?.guild?;
+		let user = message.author.id;
+		let avatar = match &message.author_guild_avatar {
+			model::Patch::Value(hash) => Some(hash.as_str()),
+			model::Patch::Null => None,
+			model::Patch::Absent => self.known_guild_avatar(guild, user),
+		}?;
+		Some((guild, avatar))
+	}
+
+	fn known_guild_avatar(&self, guild: Id, user: Id) -> Option<&str> {
+		if let Some(member) = self.guild_member(guild, user)
+			&& member.guild_avatar != model::Patch::Absent
+		{
+			return member.guild_avatar_hash();
+		}
+		let profile = self
+			.profile
+			.as_ref()
+			.filter(|view| view.user == user && view.guild == Some(guild))
+			.and_then(|view| view.data.as_ref())
+			.or_else(|| self.profile_cache.peek(user, Some(guild), Instant::now()))?;
+		profile.guild.as_ref().filter(|profile| profile.guild == guild)?.avatar.as_deref()
+	}
+
 	/// Saves the account's badge order and hidden set. Demo sessions confirm locally.
 	pub fn save_badge_settings(
 		&mut self,
@@ -1723,6 +1766,7 @@ mod tests {
 			author: own_data("Display").user,
 			content: "Server message".into(),
 			reactions: Some(vec![]),
+			author_guild_avatar: Default::default(),
 			author_nick: nick.map(str::to_owned),
 			author_roles: vec![],
 			mention_roles: vec![],

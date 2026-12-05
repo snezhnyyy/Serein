@@ -2379,7 +2379,13 @@ impl MessagingUi {
 								let avatar = self
 									.avatars
 									.with_avatar_animation(animate_avatar, |avatars| {
-										avatars.show(ui, &member.user, 32.0, state.demo)
+										avatars.show_scoped(
+											ui,
+											&member.user,
+											32.0,
+											state.demo,
+											guild.zip(member.guild_avatar_hash()),
+										)
 									});
 								user_menu::show(
 									&avatar,
@@ -8197,6 +8203,7 @@ mod composer_tests {
 					flags: 0,
 					embeds: vec![],
 					attachments: vec![],
+					author_guild_avatar: Default::default(),
 					author_nick: None,
 					author_roles: vec![],
 					mention_roles: vec![],
@@ -10730,6 +10737,7 @@ mod composer_tests {
 								primary_guild: None,
 								cosmetics: None,
 							},
+							guild_avatar: Default::default(),
 							nick: None,
 							roles: vec![],
 							status: match id {
@@ -10925,6 +10933,7 @@ mod composer_tests {
 								primary_guild: None,
 								cosmetics: None,
 							},
+							guild_avatar: Default::default(),
 							nick: None,
 							roles: vec![],
 							status: Some("online".into()),

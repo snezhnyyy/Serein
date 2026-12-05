@@ -352,6 +352,7 @@ mod tests {
 				cosmetics: None,
 			},
 			author_roles: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			content: "Synthetic reply".into(),
 			mentions: vec![],

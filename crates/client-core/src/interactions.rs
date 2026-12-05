@@ -405,6 +405,7 @@ impl State {
 			channel,
 			author: author.clone(),
 			author_roles: vec![],
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			content,
 			mentions: vec![],

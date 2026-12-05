@@ -795,7 +795,13 @@ impl MessagingUi {
 				inner.spacing_mut().item_spacing.x = 6.0;
 				// The name label carries the row's only tooltip.
 				let avatar = match user {
-					Some(user) => self.avatars.show_quiet(&mut inner, user, 28.0, state.demo),
+					Some(user) => self.avatars.show_quiet_scoped(
+						&mut inner,
+						user,
+						28.0,
+						state.demo,
+						entry.member.as_ref().and_then(model::Member::guild_avatar_hash).map(|hash| (entry.guild, hash)),
+					),
 					None => {
 						let (r, response) = inner
 							.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
@@ -2072,7 +2078,13 @@ impl MessagingUi {
 		}
 		let avatar = if let Some(user) = user {
 			self.avatars
-				.show(&mut avatar_ui, user, avatar_size, state.demo)
+				.show_scoped(
+					&mut avatar_ui,
+					user,
+					avatar_size,
+					state.demo,
+					entry.member.as_ref().and_then(model::Member::guild_avatar_hash).map(|hash| (entry.guild, hash)),
+				)
 		} else {
 			design::avatar(&mut avatar_ui, name, avatar_size)
 		};

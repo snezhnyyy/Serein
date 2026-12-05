@@ -172,6 +172,7 @@ impl Calls {
 				.user
 				.map(UserDto::into_model)
 				.or_else(|| member.user_id.and_then(|id| self.users.get(&id).cloned()))?,
+			guild_avatar: member.avatar,
 			nick: member.nick.map(|n| n.chars().take(128).collect()),
 			status: None,
 			custom_status: None,
@@ -197,10 +198,15 @@ impl Calls {
 				break;
 			}
 			let participant = participant(&state);
-			let member = state
-				.member
-				.and_then(|m| self.member(m))
-				.or_else(|| members.get(&state.user_id).cloned());
+			let previous = members.get(&state.user_id);
+			let member = if let Some(mut member) = state.member.and_then(|m| self.member(m)) {
+				if let Some(previous) = previous {
+					member.inherit_guild_avatar(previous);
+				}
+				Some(member)
+			} else {
+				previous.cloned()
+			};
 			let entry = RosterEntry {
 				guild: guild.id,
 				channel,
@@ -1047,6 +1053,14 @@ impl Calls {
 		});
 		let secret = secret.filter(|_| !taken_over);
 		let participant = participant(&state);
+		let member = if let Some(mut current) = state.member.and_then(|m| self.member(m)) {
+			if let Some(previous) = &member {
+				current.inherit_guild_avatar(previous);
+			}
+			Some(current)
+		} else {
+			member
+		};
 		emit(Event::Voice(voice::Event::State {
 			request,
 			guild: state.guild_id,
@@ -1054,11 +1068,7 @@ impl Calls {
 			user: state.user_id,
 			negotiation_revision: secret.as_ref().map(|_| self.negotiation_revision),
 			session: secret,
-			member: state
-				.member
-				.and_then(|m| self.member(m))
-				.or(member)
-				.map(Box::new),
+			member: member.map(Box::new),
 			muted: participant.muted,
 			deafened: participant.deafened,
 			server_muted: participant.server_muted,

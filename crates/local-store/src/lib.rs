@@ -51,6 +51,7 @@ fn same_cached_message(old: &Message, live: &Message) -> bool {
 		&& old.forwarded == live.forwarded
 		&& old.author_roles == live.author_roles
 		&& old.author_nick == live.author_nick
+		&& old.author_guild_avatar == live.author_guild_avatar
 		&& old.components == live.components
 		&& old.application_id == live.application_id
 		&& old.flags == live.flags
@@ -761,6 +762,16 @@ impl LocalStore {
 		if !has_author_nick {
 			transaction.execute_batch("ALTER TABLE messages ADD COLUMN author_nick TEXT;")?;
 		}
+		let has_author_guild_avatar: bool = transaction.query_row(
+			"SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='author_guild_avatar')",
+			[],
+			|row| row.get(0),
+		)?;
+		if !has_author_guild_avatar {
+			transaction.execute_batch(
+				"ALTER TABLE messages ADD COLUMN author_guild_avatar TEXT CHECK(author_guild_avatar IS NULL OR length(CAST(author_guild_avatar AS BLOB))<=34);",
+			)?;
+		}
 		transaction.commit()?;
 		Ok(Self(connection))
 	}
@@ -1126,7 +1137,7 @@ impl LocalStore {
 			}
 		}
 		let mut insert = transaction.prepare_cached(
-            "INSERT OR REPLACE INTO messages(account,channel,id,author,name,content,edited,reply,unsupported,avatar,discriminator,embeds,embeds_suppressed,attachments,mentions,extra_content,message_kind,reply_deleted,webhook,account_kind,forwarded,author_roles,author_nick,components,application_id,original_flags,sticker_items,interaction,reactions,verified_bot,forward_origin) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)")?;
+            "INSERT OR REPLACE INTO messages(account,channel,id,author,name,content,edited,reply,unsupported,avatar,discriminator,embeds,embeds_suppressed,attachments,mentions,extra_content,message_kind,reply_deleted,webhook,account_kind,forwarded,author_roles,author_nick,components,application_id,original_flags,sticker_items,interaction,reactions,verified_bot,forward_origin,author_guild_avatar) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)")?;
 		for message in messages {
 			if previous
 				.get(&message.id)
@@ -1247,6 +1258,12 @@ impl LocalStore {
 				reactions,
 				verified_bot,
 				forward_origin,
+				// SQL NULL is missing metadata. An empty string records an explicit removal.
+				match &message.author_guild_avatar {
+					model::Patch::Null => Some(""),
+					model::Patch::Value(hash) if model::valid_avatar_hash(hash) => Some(hash.as_str()),
+					_ => None,
+				},
 			])?;
 		}
 		drop(insert);
@@ -1280,7 +1297,7 @@ impl LocalStore {
 			let bytes = if (page_count - free_pages) * page_size <= 48 * 1024 * 1024 {
 				0
 			} else {
-				transaction.query_row("SELECT coalesce(sum(length(CAST(content AS BLOB))+length(CAST(name AS BLOB))+length(CAST(original_flags AS BLOB))+length(CAST(components AS BLOB))+length(CAST(sticker_items AS BLOB))+coalesce(length(CAST(application_id AS BLOB)),0)+length(CAST(embeds AS BLOB))+length(CAST(attachments AS BLOB))+length(CAST(mentions AS BLOB))+length(CAST(author_roles AS BLOB))+coalesce(length(CAST(author_nick AS BLOB)),0)+coalesce(length(CAST(interaction AS BLOB)),0)+coalesce(length(CAST(reactions AS BLOB)),0)+coalesce(length(CAST(forward_origin AS BLOB)),0)+256),0) FROM messages",[],|row|row.get(0))?
+				transaction.query_row("SELECT coalesce(sum(length(CAST(content AS BLOB))+length(CAST(name AS BLOB))+length(CAST(original_flags AS BLOB))+length(CAST(components AS BLOB))+length(CAST(sticker_items AS BLOB))+coalesce(length(CAST(application_id AS BLOB)),0)+length(CAST(embeds AS BLOB))+length(CAST(attachments AS BLOB))+length(CAST(mentions AS BLOB))+length(CAST(author_roles AS BLOB))+coalesce(length(CAST(author_nick AS BLOB)),0)+coalesce(length(CAST(interaction AS BLOB)),0)+coalesce(length(CAST(reactions AS BLOB)),0)+coalesce(length(CAST(forward_origin AS BLOB)),0)+coalesce(length(CAST(author_guild_avatar AS BLOB)),0)+256),0) FROM messages",[],|row|row.get(0))?
 			};
 			if channels <= 20 && bytes <= 48 * 1024 * 1024 {
 				break;
@@ -1326,7 +1343,7 @@ impl LocalStore {
 		Ok(saved.is_some_and(|saved| saved == first.to_string()))
 	}
 	pub fn load_channel(&self, account: Id, channel: Id) -> Result<Vec<Message>> {
-		let mut query = self.0.prepare_cached("SELECT id,author,name,content,edited,reply,unsupported,avatar,discriminator,embeds,embeds_suppressed,attachments,mentions,extra_content,message_kind,reply_deleted,webhook,account_kind,forwarded,author_roles,author_nick,components,application_id,original_flags,sticker_items,interaction,reactions,verified_bot,forward_origin FROM messages WHERE account=?1 AND channel=?2 ORDER BY length(id),id LIMIT 500")?;
+		let mut query = self.0.prepare_cached("SELECT id,author,name,content,edited,reply,unsupported,avatar,discriminator,embeds,embeds_suppressed,attachments,mentions,extra_content,message_kind,reply_deleted,webhook,account_kind,forwarded,author_roles,author_nick,components,application_id,original_flags,sticker_items,interaction,reactions,verified_bot,forward_origin,author_guild_avatar FROM messages WHERE account=?1 AND channel=?2 ORDER BY length(id),id LIMIT 500")?;
 		let mut rows = query.query(params![account.to_string(), channel.to_string()])?;
 		let mut messages = Vec::new();
 		let mut bytes = 0;
@@ -1545,6 +1562,11 @@ impl LocalStore {
 				nonce: None,
 				revision: 0,
 				embeds,
+				author_guild_avatar: match row.get_ref(29)?.as_str() {
+					Ok("") => model::Patch::Null,
+					Ok(hash) if model::valid_avatar_hash(hash) => model::Patch::Value(hash.to_owned()),
+					_ => model::Patch::Absent,
+				},
 				author_nick,
 				author_roles,
 				mention_roles: vec![],
@@ -3911,6 +3933,7 @@ mod tests {
 					title: Some("Cached synthetic embed".into()),
 					..Default::default()
 				}],
+				author_guild_avatar: Default::default(),
 				author_nick: None,
 				author_roles: vec![],
 				mention_roles: vec![],
@@ -3921,6 +3944,11 @@ mod tests {
 				attachments: Vec::new(),
 				nonce: None,
 				revision: 0,
+			};
+			message.author_guild_avatar = if channel == 29 {
+				model::Patch::Null
+			} else {
+				model::Patch::Value("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into())
 			};
 			// Notification targeting is session-only; disk hydration never replays it.
 			message.mention_roles = vec![Id(77)];
@@ -3947,6 +3975,14 @@ mod tests {
 		assert!(cached[0].mention_roles.is_empty());
 		assert!(!cached[0].mention_everyone);
 		assert!(!cached[0].suppress_notifications);
+		assert_eq!(
+			cached[0].author_guild_avatar_hash(),
+			Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+		);
+		assert_eq!(
+			store.load_channel(Id(1), Id(29)).unwrap()[0].author_guild_avatar,
+			model::Patch::Null,
+		);
 		let cached_author = &cached[0].author;
 		assert_eq!(
 			cached_author.avatar.as_deref(),

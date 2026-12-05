@@ -217,6 +217,7 @@ pub fn message(id: u64, channel: Id) -> Message {
 		} else {
 			vec![]
 		},
+		author_guild_avatar: Default::default(),
 		author_nick: None,
 		author_roles: vec![],
 		mention_roles: vec![],
@@ -875,6 +876,7 @@ pub fn voice_demo_state() -> State {
 				primary_guild: None,
 				cosmetics: None,
 			},
+			guild_avatar: Default::default(),
 			nick: None,
 			status: None,
 			custom_status: None,

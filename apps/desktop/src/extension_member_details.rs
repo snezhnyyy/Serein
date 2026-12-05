@@ -167,6 +167,7 @@ mod tests {
 							id: model::Id(id + 9000),
 							..user.clone()
 						},
+						guild_avatar: Default::default(),
 						nick: Some("Nick".repeat(80)),
 						roles: (1..=40).map(model::Id).collect(),
 						status: None,

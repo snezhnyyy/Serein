@@ -326,6 +326,7 @@ mod tests {
 			},
 			content: "Synthetic".into(),
 			reactions: None,
+			author_guild_avatar: Default::default(),
 			author_nick: None,
 			author_roles: vec![],
 			mention_roles: vec![],

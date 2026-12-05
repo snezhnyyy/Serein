@@ -418,20 +418,7 @@ impl State {
 			.channel(message.channel)
 			.and_then(|channel| channel.guild)
 		{
-			let member = self
-				.members
-				.as_ref()
-				.filter(|list| list.guild == Some(guild))
-				.and_then(|list| {
-					list.slots
-						.iter()
-						.flatten()
-						.filter_map(|slot| match slot {
-							model::MemberSlot::Person(m) => Some(m),
-							_ => None,
-						})
-						.find(|m| m.user.id == message.author.id)
-				});
+			let member = self.guild_member(guild, message.author.id);
 			let nick = member
 				.and_then(|m| m.nick.as_deref().filter(|nick| !nick.is_empty()))
 				.or(message.author_nick.as_deref());

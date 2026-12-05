@@ -54,6 +54,7 @@ fn main() {
 		.map(|id| {
 			Some(MemberSlot::Person(Member {
 				user: test_support::message(id, channel).author,
+				guild_avatar: Default::default(),
 				nick: Some(format!("Participant {id}")),
 				roles: if id == 2 { vec![] } else { vec![Id(999)] },
 				status: Some(if id == 3 { "offline" } else { "online" }.into()),
