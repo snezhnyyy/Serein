@@ -3603,6 +3603,8 @@ impl TimelineView {
 			&& !ui.input(|input| input.is_scrolling())
 			&& ui.ctx().dragged_id().is_none();
 		let output = scroll.show_viewport(ui, |ui, viewport| {
+			// Reuse the member-list lookup for repeated authors in this viewport pass.
+			let mut activity_icons = HashMap::new();
 			ui.spacing_mut().item_spacing.y = 0.0;
 			if welcome && let Some(channel) = state.selected.and_then(|id| state.channel(id)) {
 				channel_welcome(ui, channel, viewport.height() - end_padding);
@@ -4190,9 +4192,12 @@ impl TimelineView {
 								let guild = state
 									.channel(message.channel)
 									.and_then(|channel| channel.guild);
-								let (_, _, activities, _) =
-									crate::profiles::presence(state, message.author.id, guild);
-								crate::profiles::activity_icon(activities)
+								let author = message.author.id;
+								*activity_icons.entry((guild, author)).or_insert_with(|| {
+									let (_, _, activities, _) =
+										crate::profiles::presence(state, author, guild);
+									crate::profiles::activity_icon(activities)
+								})
 							} else {
 								None
 							};
