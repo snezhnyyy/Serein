@@ -270,6 +270,19 @@ impl MessagingUi {
 				self.shown_presence_status(),
 				colors.raised,
 			);
+			let response = ui.interact(
+				avatar,
+				ui.scope_id().with("account-profile-avatar"),
+				egui::Sense::click(),
+			);
+			let title = crate::i18n::translate("view-full-profile");
+			response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+			if response
+				.on_hover_cursor(egui::CursorIcon::PointingHand)
+				.clicked()
+			{
+				self.open_account_profile(user);
+			}
 			ui.add_space((avatar.bottom() + 12.0 - ui.cursor().top()).max(0.0));
 		} else {
 			ui.add_space(12.0);
@@ -304,10 +317,36 @@ impl MessagingUi {
 				}
 				ui.add_space(8.0);
 				ui.spacing_mut().item_spacing.y = 2.0;
+				if state.user.is_some()
+					&& ui
+						.add(
+							egui::Button::new(())
+								.left_text(
+									design::medium(
+										ui,
+										crate::i18n::translate("profiles-show-edit-profile"),
+										14.0,
+									)
+									.color(colors.text_strong),
+								)
+								.frame_when_inactive(false)
+								.corner_radius(6)
+								.min_size(vec2(ui.available_width(), 40.0)),
+						)
+						.clicked()
+				{
+					self.open_profile_settings(None);
+					self.account_menu.close = true;
+				}
 				self.account_status_row(ui);
 				self.account_custom_status_row(ui);
 				self.account_switcher(ui, state);
 			});
+	}
+
+	fn open_account_profile(&mut self, user: &model::User) {
+		self.profile.open_full(user.clone());
+		self.account_menu.close = true;
 	}
 
 	/// Other accounts remembered on this device, plus a row to remember one more.
@@ -508,10 +547,21 @@ impl MessagingUi {
 					.or_else(|| state.user.as_ref().map(|u| u.name.as_str()))
 					.map(str::to_owned)
 					.unwrap_or_else(|| crate::i18n::translate("your-account"));
-				ui.add(
+				let name = ui.add(
 					egui::Label::new(design::semibold(ui, &name, 20.0).color(colors.text_strong))
+						.selectable(false)
+						.sense(if state.user.is_some() {
+							egui::Sense::click()
+						} else {
+							egui::Sense::hover()
+						})
 						.wrap(),
 				);
+				if let Some(user) = &state.user
+					&& name.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+				{
+					self.open_account_profile(user);
+				}
 				if let Some(profile) = profile {
 					ui.add(
 						egui::Label::new(
@@ -1098,6 +1148,41 @@ mod tests {
 			avatar: None,
 			discriminator: 0,
 			has_token: true,
+		}
+	}
+
+	#[test]
+	fn account_menu_opens_the_signed_in_profile_and_editor() {
+		let size = vec2(420.0, 900.0);
+		let ctx = egui::Context::default();
+		design::apply(&ctx);
+		let mut state = test_support::demo_state();
+		let own = state.user.as_ref().unwrap().clone();
+		let mut profile = profiles::synthetic(&own, None);
+		let name = "Account-menu route test";
+		profile.global_name = Some(name.into());
+		state.own_profile.data = Some(profile);
+		let mut view = MessagingUi::default();
+		for editing in [false, true] {
+			view.preview_account_menu(state.generation);
+			for _ in 0..3 {
+				frame(&ctx, &mut view, &mut state, size, vec![]);
+			}
+			let text = frame(&ctx, &mut view, &mut state, size, vec![]);
+			let label = if editing {
+				crate::i18n::translate("profiles-show-edit-profile")
+			} else {
+				name.to_owned()
+			};
+			click(&ctx, &mut view, &mut state, size, locate(&text, &label));
+			assert!(!view.account_menu.open);
+			if editing {
+				assert!(view.settings.open);
+			} else {
+				assert_eq!(view.profile.open_user().map(|user| user.id), Some(own.id));
+				assert!(view.profile.take_full_request());
+				view.profile.hide();
+			}
 		}
 	}
 
