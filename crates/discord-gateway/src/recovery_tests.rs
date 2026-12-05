@@ -376,13 +376,14 @@ async fn unreadable_dispatch_after_ready_identifies_again_until_the_budget_is_sp
 /// A stop-listed close stays a deliberate stop after READY: no fresh session is spent on it.
 #[tokio::test]
 async fn stop_listed_close_after_ready_is_not_recovered() {
+	let code = 4002;
 	let gateway = Gateway::new().await;
 	gateway.manual.store(true, Ordering::Relaxed);
 	gateway
 		.run_until(
 			async {
 				let mut socket = gateway.identified().await;
-				close(&mut socket, 4008).await;
+				close(&mut socket, code).await;
 				tokio::select! {
 					() = gateway.finished.notified() => {},
 					_ = gateway.initial.accept() => panic!("a stop-listed close must not identify"),
@@ -401,7 +402,7 @@ async fn stop_listed_close_after_ready_is_not_recovered() {
 			.unwrap()
 			.last()
 			.map(|report| (report.code, report.action)),
-		Some((Some(4008), Action::Stopped))
+		Some((Some(code), Action::Stopped))
 	);
 }
 
